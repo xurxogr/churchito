@@ -192,6 +192,78 @@ class TestGetConfig:
         assert result.get(ConfigKey.MOD_CHANNEL) == 123456
 
 
+async def _set_mod_channel(database: DatabaseService, guild_id: int, channel_id: int) -> None:
+    """Store MOD_CHANNEL for a guild directly in the database."""
+    async with database.session() as session:
+        config_service = ConfigService(session)
+        await config_service.set_value(
+            guild_id=guild_id, cog_name=COG_NAME, key=ConfigKey.MOD_CHANNEL, value=channel_id
+        )
+        await session.commit()
+
+
+class TestConfigCache:
+    """The enabled flag and config are cached per guild and invalidated on changes."""
+
+    async def test_repeated_reads_open_one_session(
+        self, purge_cog: PurgeCog, test_database: DatabaseService
+    ) -> None:
+        """A second read within the TTL is served from memory."""
+        await purge_cog._get_config(123)
+        with patch.object(purge_cog.bot.database, "session") as mock_session:
+            await purge_cog._get_config(123)
+            await purge_cog._is_cog_enabled(123)
+        mock_session.assert_not_called()
+
+    async def test_on_config_changed_invalidates(
+        self, purge_cog: PurgeCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """A dashboard change is visible on the next read."""
+        assert (await purge_cog._get_config(mock_guild.id)).get(ConfigKey.MOD_CHANNEL) != 7
+        await _set_mod_channel(test_database, mock_guild.id, 7)
+        assert (await purge_cog._get_config(mock_guild.id)).get(ConfigKey.MOD_CHANNEL) != 7
+
+        with (
+            patch.object(purge_cog, "_register_guild_commands", new=AsyncMock()),
+            patch.object(purge_cog, "_sync_guild_commands", new=AsyncMock()),
+        ):
+            await purge_cog.on_config_changed(mock_guild, [ConfigKey.MOD_CHANNEL])
+
+        assert (await purge_cog._get_config(mock_guild.id)).get(ConfigKey.MOD_CHANNEL) == 7
+
+    async def test_on_cog_toggled_invalidates(
+        self, purge_cog: PurgeCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Enabling the cog from the dashboard takes effect immediately."""
+        assert await purge_cog._is_cog_enabled(mock_guild.id) is False
+        async with test_database.session() as session:
+            config_service = ConfigService(session)
+            await config_service.set_cog_enabled(
+                guild_id=mock_guild.id, cog_name=COG_NAME, enabled=True
+            )
+            await session.commit()
+
+        with (
+            patch.object(purge_cog, "_register_guild_commands", new=AsyncMock()),
+            patch.object(purge_cog, "_sync_guild_commands", new=AsyncMock()),
+        ):
+            await purge_cog.on_cog_toggled(mock_guild, enabled=True)
+
+        assert await purge_cog._is_cog_enabled(mock_guild.id) is True
+
+    async def test_on_guild_remove_drops_cache(
+        self, purge_cog: PurgeCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Leaving a guild drops its cached configuration."""
+        await purge_cog._get_config(mock_guild.id)
+        assert len(purge_cog._config_cache) == 1
+
+        with patch.object(purge_cog, "_unregister_guild_commands", new=AsyncMock()):
+            await purge_cog.on_guild_remove(mock_guild)
+
+        assert len(purge_cog._config_cache) == 0
+
+
 class TestGetAvailablePurgeTypes:
     """Tests for _get_available_purge_types."""
 

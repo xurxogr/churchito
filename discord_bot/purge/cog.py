@@ -12,8 +12,8 @@ from discord.ext import commands, tasks
 
 from discord_bot.bot import DiscordBot
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
+from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
-from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import (
     KeyedLocks,
     choose_command_name,
@@ -65,6 +65,8 @@ class PurgeCog(commands.Cog):
         # two overlapping votes would otherwise read the same list and the
         # second write would overwrite the first one (lost vote)
         self._vote_locks = KeyedLocks()
+        # Enabled flag + config per guild; refreshed on dashboard callbacks
+        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         # Cog-level settings (from env/json, not editable via web)
         self._cog_settings = get_purge_settings()
         logger.info("PurgeCog initialized")
@@ -126,9 +128,7 @@ class PurgeCog(commands.Cog):
         Returns:
             bool: True if enabled.
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).enabled
 
     async def _get_config(self, guild_id: int) -> dict[str, Any]:
         """Get all cog configuration for a guild.
@@ -139,9 +139,7 @@ class PurgeCog(commands.Cog):
         Returns:
             dict[str, Any]: Cog configuration.
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).config
 
     def _get_available_purge_types(self, config: dict[str, Any]) -> dict[str, bool]:
         """Check which purge types have complete configuration.
@@ -1698,6 +1696,7 @@ class PurgeCog(commands.Cog):
             guild (discord.Guild): Guild the bot left.
         """
         await self._unregister_guild_commands(guild)
+        self._config_cache.invalidate(guild.id)
         self._active_purges.pop(guild.id, None)
         self._authorized_purges.pop(guild.id, None)
         self._cancel_pending_purges.pop(guild.id, None)
@@ -1747,6 +1746,7 @@ class PurgeCog(commands.Cog):
             guild (discord.Guild): Guild where the state changed.
             enabled (bool): True if enabled.
         """
+        self._config_cache.invalidate(guild.id)
         if enabled:
             logger.info(f"[{guild.name}] PurgeCog enabled, registering commands...")
             await self._register_guild_commands(guild)
@@ -1771,6 +1771,7 @@ class PurgeCog(commands.Cog):
         Raises:
             CommandSyncError: If Discord rejects the command sync.
         """
+        self._config_cache.invalidate(guild.id)
         # Keys that affect command registration
         essential_keys = {
             # Common keys
