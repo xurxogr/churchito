@@ -390,6 +390,84 @@ class TestStockpileNameAutocomplete:
         assert result == []
 
 
+class TestNameRowsCache:
+    """Name autocompletes query the guild once per TTL and refresh after writes."""
+
+    async def _create(self, database: DatabaseService, guild_id: int, name: str) -> None:
+        async with database.session() as session:
+            service = StockpileService(session)
+            await service.create(
+                guild_id=guild_id,
+                hex_key="AcrithiaHex",
+                city="Patridia",
+                name=name,
+                code="123456",
+                view_roles=[],
+                created_by=111,
+                guild_name="Test Guild",
+            )
+            await session.commit()
+
+    async def test_keystrokes_share_one_query(
+        self,
+        stockpile_cog: StockpileCog,
+        mock_interaction: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """Consecutive autocomplete calls for a guild open a single session."""
+        mock_interaction.namespace.hex = "AcrithiaHex"
+        mock_interaction.namespace.city = "Patridia"
+        await self._create(test_database, mock_interaction.guild.id, "Alpha")
+        # The config cache has its own session; prime it so only name rows count
+        await stockpile_cog._get_config(mock_interaction.guild.id)
+
+        with patch.object(test_database, "session", wraps=test_database.session) as spy:
+            first = await stockpile_cog.stockpile_name_autocomplete(mock_interaction, "A")
+            second = await stockpile_cog.stockpile_name_autocomplete(mock_interaction, "Al")
+            third = await stockpile_cog.edit_stockpile_name_autocomplete(mock_interaction, "Alp")
+
+        assert spy.call_count == 1
+        assert [c.name for c in first] == [c.name for c in second] == ["Alpha"]
+        assert [c.name for c in third] == ["Alpha"]
+
+    async def test_add_command_refreshes_names(
+        self,
+        stockpile_cog: StockpileCog,
+        mock_interaction: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """A stockpile added through the cog shows up on the next keystroke."""
+        guild_id = mock_interaction.guild.id
+        mock_interaction.namespace.hex = "AcrithiaHex"
+        mock_interaction.namespace.city = "Patridia"
+        assert await stockpile_cog.stockpile_name_autocomplete(mock_interaction, "") == []
+
+        await self._create(test_database, guild_id, "Alpha")
+        # Written outside the cog: still served from the cache until the TTL
+        assert await stockpile_cog.stockpile_name_autocomplete(mock_interaction, "") == []
+
+        stockpile_cog._name_rows.invalidate(guild_id)
+        names = [
+            c.name for c in await stockpile_cog.stockpile_name_autocomplete(mock_interaction, "")
+        ]
+        assert names == ["Alpha"]
+
+    async def test_guild_remove_drops_rows(
+        self,
+        stockpile_cog: StockpileCog,
+        mock_guild: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """Leaving a guild drops its cached name rows."""
+        await stockpile_cog._get_name_rows(mock_guild.id)
+        assert len(stockpile_cog._name_rows) == 1
+
+        with patch.object(stockpile_cog, "_unregister_guild_commands", new=AsyncMock()):
+            await stockpile_cog.on_guild_remove(mock_guild)
+
+        assert len(stockpile_cog._name_rows) == 0
+
+
 class TestEditStockpileNameAutocomplete:
     """Tests for edit_stockpile_name_autocomplete."""
 

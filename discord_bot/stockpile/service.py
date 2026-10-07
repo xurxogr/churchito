@@ -3,12 +3,71 @@
 import logging
 from collections.abc import Sequence
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.stockpile.models import Stockpile, roles_can_view
 
 logger = logging.getLogger(__name__)
+
+
+class StockpileNameRow(BaseModel):
+    """The columns a name autocomplete needs, without the ORM entity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    hex_key: str
+    city: str
+    view_roles: list[int]
+
+
+def names_at_location(
+    rows: Sequence[StockpileNameRow],
+    hex_key: str,
+    city: str,
+    user_role_ids: list[int] | None,
+) -> list[str]:
+    """Names of the visible stockpiles at one location, sorted.
+
+    Args:
+        rows (Sequence[StockpileNameRow]): Every stockpile of the guild
+        hex_key (str): Hex key
+        city (str): City name
+        user_role_ids (list[int] | None): User's role IDs for filtering, or
+            None to skip the view-role filter (managers see every name)
+
+    Returns:
+        list[str]: Stockpile names
+    """
+    return sorted(
+        row.name
+        for row in rows
+        if row.hex_key == hex_key
+        and row.city == city
+        and _name_visible(view_roles=row.view_roles, user_role_ids=user_role_ids)
+    )
+
+
+def distinct_names(rows: Sequence[StockpileNameRow], user_role_ids: list[int] | None) -> list[str]:
+    """Distinct names of the visible stockpiles across the guild, sorted.
+
+    Args:
+        rows (Sequence[StockpileNameRow]): Every stockpile of the guild
+        user_role_ids (list[int] | None): User's role IDs for filtering, or
+            None to skip the view-role filter (managers see every name)
+
+    Returns:
+        list[str]: Sorted list of distinct stockpile names
+    """
+    return sorted(
+        {
+            row.name
+            for row in rows
+            if _name_visible(view_roles=row.view_roles, user_role_ids=user_role_ids)
+        }
+    )
 
 
 def _name_visible(*, view_roles: list[int], user_role_ids: list[int] | None) -> bool:
@@ -242,6 +301,27 @@ class StockpileService:
         all_stockpiles = await self.get_all_for_guild(guild_id, hex_key, city)
         return [s for s in all_stockpiles if s.can_view(user_role_ids)]
 
+    async def get_name_rows(self, guild_id: int) -> list[StockpileNameRow]:
+        """Load the name, location and view roles of every stockpile in a guild.
+
+        Autocomplete only needs these columns, so the full ORM entities are
+        not hydrated; the cog caches the result briefly between keystrokes.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            list[StockpileNameRow]: One row per stockpile
+        """
+        query = select(
+            Stockpile.name, Stockpile.hex_key, Stockpile.city, Stockpile.view_roles
+        ).where(Stockpile.guild_id == guild_id)
+        result = await self._session.execute(query)
+        return [
+            StockpileNameRow(name=name, hex_key=hex_key, city=city, view_roles=view_roles)
+            for name, hex_key, city, view_roles in result.all()
+        ]
+
     async def get_stockpile_names_at_location(
         self,
         guild_id: int,
@@ -250,8 +330,6 @@ class StockpileService:
         user_role_ids: list[int] | None,
     ) -> list[str]:
         """Get names of accessible stockpiles at a location.
-
-        Used for autocomplete in delete command.
 
         Args:
             guild_id (int): Guild ID
@@ -263,23 +341,8 @@ class StockpileService:
         Returns:
             list[str]: List of stockpile names
         """
-        # Autocomplete only needs names: fetch just the columns involved
-        # instead of hydrating full ORM entities
-        query = (
-            select(Stockpile.name, Stockpile.view_roles)
-            .where(
-                Stockpile.guild_id == guild_id,
-                Stockpile.hex_key == hex_key,
-                Stockpile.city == city,
-            )
-            .order_by(Stockpile.name)
-        )
-        result = await self._session.execute(query)
-        return [
-            name
-            for name, view_roles in result.all()
-            if _name_visible(view_roles=view_roles, user_role_ids=user_role_ids)
-        ]
+        rows = await self.get_name_rows(guild_id)
+        return names_at_location(rows=rows, hex_key=hex_key, city=city, user_role_ids=user_role_ids)
 
     async def get_distinct_stockpile_names(
         self,
@@ -287,9 +350,6 @@ class StockpileService:
         user_role_ids: list[int] | None,
     ) -> list[str]:
         """Get distinct names of accessible stockpiles across the guild.
-
-        Used for autocomplete in the edit command, which identifies a
-        stockpile by name first and only needs hex/city to disambiguate.
 
         Args:
             guild_id (int): Guild ID
@@ -299,17 +359,8 @@ class StockpileService:
         Returns:
             list[str]: Sorted list of distinct stockpile names
         """
-        # Autocomplete only needs names: fetch just the columns involved
-        # instead of hydrating full ORM entities
-        query = select(Stockpile.name, Stockpile.view_roles).where(Stockpile.guild_id == guild_id)
-        result = await self._session.execute(query)
-        return sorted(
-            {
-                name
-                for name, view_roles in result.all()
-                if _name_visible(view_roles=view_roles, user_role_ids=user_role_ids)
-            }
-        )
+        rows = await self.get_name_rows(guild_id)
+        return distinct_names(rows=rows, user_role_ids=user_role_ids)
 
     async def remove_view_role(
         self,

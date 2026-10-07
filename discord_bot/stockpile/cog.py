@@ -27,6 +27,7 @@ from discord_bot.common.utils import (
     utc_timestamp,
 )
 from discord_bot.common.utils.command_sync import CommandSyncError, sync_guild_commands
+from discord_bot.common.utils.ttl_cache import TTLCache
 from discord_bot.stockpile.config import COG_NAME, STOCKPILE_CONFIG_SCHEMA
 from discord_bot.stockpile.enums import ConfigKey, ShowMode
 from discord_bot.stockpile.formatters import (
@@ -38,9 +39,18 @@ from discord_bot.stockpile.formatters import (
     validate_code,
 )
 from discord_bot.stockpile.models import Stockpile
-from discord_bot.stockpile.service import StockpileService
+from discord_bot.stockpile.service import (
+    StockpileNameRow,
+    StockpileService,
+    distinct_names,
+    names_at_location,
+)
 
 logger = logging.getLogger(__name__)
+
+# Discord fires an autocomplete request per keystroke; the guild's name rows
+# are kept this long so one typed name costs one query instead of one per key
+_NAME_ROWS_TTL_SECONDS = 10.0
 
 
 def _duplicate_message(*, name: str, existing: Stockpile, user_role_ids: list[int]) -> str:
@@ -101,6 +111,11 @@ class StockpileCog(commands.Cog):
         # invalidated on config changes, toggles, guild removal and after
         # the cog stores the pinned message IDs itself
         self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
+        # Name/location/view-role rows per guild for the name autocompletes,
+        # dropped after every stockpile write the cog performs
+        self._name_rows: TTLCache[int, list[StockpileNameRow]] = TTLCache(
+            ttl_seconds=_NAME_ROWS_TTL_SECONDS
+        )
 
     def get_locked_options(self) -> dict[str, dict[str, Any]]:
         """Get options locked by deployment configuration.
@@ -485,6 +500,7 @@ class StockpileCog(commands.Cog):
         """
         await self._unregister_guild_commands(guild)
         self._config_cache.invalidate(guild.id)
+        self._name_rows.invalidate(guild.id)
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
@@ -505,6 +521,7 @@ class StockpileCog(commands.Cog):
                 guild_name=guild.name,
             )
             await session.commit()
+        self._name_rows.invalidate(guild.id)
 
         if updated:
             await self._update_pinned_message(guild)
@@ -1166,14 +1183,10 @@ class StockpileCog(commands.Cog):
         )
         current_lower = current.lower()
 
-        async with self.bot.database.session() as session:
-            service = StockpileService(session=session)
-            names = await service.get_stockpile_names_at_location(
-                guild_id=interaction.guild.id,
-                hex_key=hex_key,
-                city=city,
-                user_role_ids=user_role_ids,
-            )
+        rows = await self._get_name_rows(interaction.guild.id)
+        names = names_at_location(
+            rows=rows, hex_key=hex_key, city=city, user_role_ids=user_role_ids
+        )
 
         choices = [
             app_commands.Choice(name=name, value=name)
@@ -1211,12 +1224,8 @@ class StockpileCog(commands.Cog):
         )
         current_lower = current.lower()
 
-        async with self.bot.database.session() as session:
-            service = StockpileService(session=session)
-            names = await service.get_distinct_stockpile_names(
-                guild_id=interaction.guild.id,
-                user_role_ids=user_role_ids,
-            )
+        rows = await self._get_name_rows(interaction.guild.id)
+        names = distinct_names(rows=rows, user_role_ids=user_role_ids)
 
         choices = [
             app_commands.Choice(name=name, value=name)
@@ -1224,6 +1233,22 @@ class StockpileCog(commands.Cog):
             if current_lower in name.lower()
         ]
         return choices[:25]
+
+    async def _get_name_rows(self, guild_id: int) -> list[StockpileNameRow]:
+        """Return the guild's stockpile name rows, loading them at most once per TTL.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            list[StockpileNameRow]: One row per stockpile in the guild
+        """
+
+        async def load() -> list[StockpileNameRow]:
+            async with self.bot.database.session() as session:
+                return await StockpileService(session=session).get_name_rows(guild_id)
+
+        return await self._name_rows.get_or_load(guild_id, load)
 
     async def _autocomplete_role_filter(
         self,
@@ -1420,6 +1445,7 @@ class StockpileCog(commands.Cog):
                 guild_name=interaction.guild.name,
             )
             await session.commit()
+        self._name_rows.invalidate(interaction.guild.id)
 
         # Send success message (if configured)
         now = datetime.now(UTC)
@@ -1701,6 +1727,7 @@ class StockpileCog(commands.Cog):
             # Now delete
             deleted = await service.delete(stockpile.id, interaction.guild.name)
             await session.commit()
+        self._name_rows.invalidate(interaction.guild.id)
 
         if not deleted:
             await interaction.response.send_message(
@@ -1878,6 +1905,7 @@ class StockpileCog(commands.Cog):
                 guild_name=interaction.guild.name,
             )
             await session.commit()
+        self._name_rows.invalidate(interaction.guild.id)
 
         if not updated:
             await interaction.response.send_message(

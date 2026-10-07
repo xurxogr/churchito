@@ -37,10 +37,9 @@ class Stockpile(Base):
     """
 
     __tablename__ = "stockpiles"
-    __table_args__ = (
-        Index("ix_stockpile_guild_id", "guild_id"),
-        Index("ix_stockpile_hex_city", "guild_id", "hex_key", "city"),
-    )
+    # (guild_id) lookups are served by the leading column of this composite
+    # index; (guild_id, hex_key, city, name) by the unique constraint below
+    __table_args__ = (Index("ix_stockpile_hex_city", "guild_id", "hex_key", "city"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     public_id: Mapped[str] = mapped_column(
