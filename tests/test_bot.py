@@ -1902,3 +1902,171 @@ class TestStaleCommandRecovery:
         assert any(
             "Broken" in str(c) and "db down" in str(c) for c in mock_logger.error.call_args_list
         )
+
+
+class TestHealthTaskSupervision:
+    """The periodic check must not die in silence."""
+
+    async def test_crashed_health_task_is_logged_and_restarted(self, test_bot: DiscordBot) -> None:
+        """An unexpected exception in the loop is reported and a fresh task takes over."""
+        test_bot.is_closed = MagicMock(return_value=False)
+        runs = 0
+
+        async def run() -> None:
+            nonlocal runs
+            runs += 1
+            if runs == 1:
+                raise RuntimeError("loop exploded")
+            await asyncio.sleep(100)
+
+        with (
+            patch("discord_bot.bot.HealthChecker") as mock_checker,
+            patch("discord_bot.bot.logger") as mock_logger,
+        ):
+            mock_checker.return_value.run = run
+            test_bot._start_health_task()
+            first = test_bot._health_task
+            # First task runs and crashes, the done callback schedules the
+            # replacement, the replacement gets its first step
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+        assert first is not None and first.done()
+        assert test_bot._health_task is not first
+        assert test_bot._health_task is not None and not test_bot._health_task.done()
+        assert runs == 2
+        assert any("loop exploded" in str(c) for c in mock_logger.error.call_args_list)
+        test_bot._health_task.cancel()
+
+    async def test_cancelled_health_task_is_not_restarted(self, test_bot: DiscordBot) -> None:
+        """Shutdown cancels the task on purpose; nothing must bring it back."""
+        test_bot.is_closed = MagicMock(return_value=False)
+
+        async def run() -> None:
+            await asyncio.sleep(100)
+
+        with patch("discord_bot.bot.HealthChecker") as mock_checker:
+            mock_checker.return_value.run = run
+            test_bot._start_health_task()
+            task = test_bot._health_task
+            assert task is not None
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+
+        assert test_bot._health_task is task
+
+    async def test_health_task_is_not_restarted_on_a_closed_bot(self, test_bot: DiscordBot) -> None:
+        """A crash during shutdown is logged but the bot is going away anyway."""
+        test_bot.is_closed = MagicMock(return_value=True)
+
+        async def run() -> None:
+            raise RuntimeError("late crash")
+
+        with (
+            patch("discord_bot.bot.HealthChecker") as mock_checker,
+            patch("discord_bot.bot.logger"),
+        ):
+            mock_checker.return_value.run = run
+            test_bot._start_health_task()
+            task = test_bot._health_task
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        assert test_bot._health_task is task
+
+    def test_health_task_alive_reports_each_state(self, test_bot: DiscordBot) -> None:
+        """None when the check is off, True while running, False once it stopped."""
+        test_bot.settings = test_bot.settings.model_copy(
+            update={"health": HealthSettings(interval_minutes=0)}
+        )
+        assert test_bot.health_task_alive() is None
+
+        test_bot.settings = test_bot.settings.model_copy(
+            update={"health": HealthSettings(interval_minutes=5)}
+        )
+        assert test_bot.health_task_alive() is False
+
+        task = MagicMock()
+        task.done.return_value = False
+        test_bot._health_task = task
+        assert test_bot.health_task_alive() is True
+
+        task.done.return_value = True
+        assert test_bot.health_task_alive() is False
+
+
+class TestGatewayWatchdogWiring:
+    """The bot feeds gateway events to the watchdog and runs its loop."""
+
+    async def test_setup_hook_starts_the_watchdog_by_default(
+        self, test_settings: AppSettings, test_database: DatabaseService
+    ) -> None:
+        """The default gateway timeout is on, so the loop task exists after setup."""
+        with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
+            bot = DiscordBot(test_settings, test_database)
+            bot._BotBase__tree = MagicMock()
+            test_database.initialize = AsyncMock()
+
+            with (
+                patch.object(bot, "_create_tables", new_callable=AsyncMock),
+                patch.object(bot, "_load_cogs", new_callable=AsyncMock),
+                patch.object(bot.gateway_watchdog, "run", new_callable=AsyncMock) as run,
+            ):
+                await bot.setup_hook()
+                await asyncio.sleep(0)
+
+            assert bot._watchdog_task is not None
+            run.assert_awaited_once()
+            bot._monitor_task.cancel()
+
+    async def test_setup_hook_skips_the_watchdog_when_timeout_is_zero(
+        self, test_settings: AppSettings, test_database: DatabaseService
+    ) -> None:
+        """gateway_timeout_minutes=0 means no task at all."""
+        settings = test_settings.model_copy(
+            update={"health": HealthSettings(gateway_timeout_minutes=0)}
+        )
+        with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
+            bot = DiscordBot(settings, test_database)
+            bot._BotBase__tree = MagicMock()
+            test_database.initialize = AsyncMock()
+
+            with (
+                patch.object(bot, "_create_tables", new_callable=AsyncMock),
+                patch.object(bot, "_load_cogs", new_callable=AsyncMock),
+            ):
+                await bot.setup_hook()
+
+            assert bot._watchdog_task is None
+            bot._monitor_task.cancel()
+
+    async def test_close_cancels_the_watchdog_task(self, test_bot: DiscordBot) -> None:
+        """Shutdown must stop the watchdog before it mistakes the close for an outage."""
+        test_bot.database.close = AsyncMock()
+        test_bot.event_bus.emit = MagicMock()
+
+        async def forever() -> None:
+            await asyncio.sleep(100)
+
+        task = asyncio.create_task(forever())
+        test_bot._watchdog_task = task
+
+        with patch("discord_bot.bot.commands.Bot.close", new_callable=AsyncMock):
+            await test_bot.close()
+
+        assert task.cancelled()
+
+    async def test_gateway_events_update_the_watchdog(self, test_bot: DiscordBot) -> None:
+        """on_disconnect starts the downtime clock; on_resumed and on_ready clear it."""
+        await test_bot.on_disconnect()
+        assert test_bot.gateway_watchdog.down_for() is not None
+
+        await test_bot.on_resumed()
+        assert test_bot.gateway_watchdog.down_for() is None
+
+        await test_bot.on_disconnect()
+        type(test_bot).user = PropertyMock(return_value=None)
+        await test_bot.on_ready()
+        assert test_bot.gateway_watchdog.down_for() is None

@@ -49,6 +49,7 @@
     "derived_roles": true
   },
   "health": {
-    "interval_minutes": 60
+    "interval_minutes": 60,
+    "gateway_timeout_minutes": 10
   }
 }

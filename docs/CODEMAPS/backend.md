@@ -364,14 +364,24 @@ Key templates:
 
 **Path:** `GET /health`
 **Auth:** None
-**Response:**
+**Response:** built by `health/status.py` from the live bot. `200` when healthy, `503` when the
+bot is closed, the gateway has been down longer than `health.gateway_timeout_minutes`, or the
+periodic health check task is not running. Without a bot attached (web-only runs) it returns
+`{"status": "ok"}`.
 ```json
 {
     "status": "ok",
-    "timestamp": "2026-04-10T12:00:00Z",
-    "version": "1.1.0"
+    "gateway": "connected",
+    "disconnected_for_seconds": null,
+    "latency_ms": 42,
+    "guilds": 3,
+    "health_check": "running",
+    "problems": []
 }
 ```
+The Docker healthcheck calls it with `raise_for_status()`, so a 503 marks the container unhealthy.
+Docker does not restart unhealthy containers by itself: the `GatewayWatchdog` (`health/watchdog.py`)
+exits the process with code 1 after a long gateway outage, and `restart: unless-stopped` brings it back.
 
 ---
 

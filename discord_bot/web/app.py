@@ -6,7 +6,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -15,6 +15,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from discord_bot.common.core.app_settings import AppSettings
 from discord_bot.common.services.database import DatabaseService
 from discord_bot.common.services.embed_builder import DEFAULT_EMBED_COLOR_HEX
+from discord_bot.health import build_status
 from discord_bot.i18n import I18nService, get_i18n_service
 from discord_bot.web.auth.oauth import router as auth_router
 from discord_bot.web.dependencies import NotAuthenticatedException
@@ -190,9 +191,24 @@ def create_app(
         )
 
     @app.get("/health")
-    async def health_check() -> dict[str, str]:
-        """Health check endpoint for Docker healthcheck."""
-        return {"status": "ok"}
+    async def health_check(request: Request) -> JSONResponse:
+        """Health check endpoint for the Docker healthcheck.
+
+        Without a bot (web-only runs, tests) it only proves the server answers.
+        With one it reports the bot's vitals and answers 503 when the bot is
+        closed, has lost the gateway for too long or its self-check died.
+
+        Args:
+            request (Request): Incoming request.
+
+        Returns:
+            JSONResponse: Status body, 200 when healthy and 503 otherwise.
+        """
+        bot = request.app.state.bot
+        if bot is None:
+            return JSONResponse({"status": "ok"})
+        status = build_status(bot=bot)
+        return JSONResponse(status.model_dump(), status_code=200 if status.status == "ok" else 503)
 
     logger.info("Web dashboard initialized")
     return app

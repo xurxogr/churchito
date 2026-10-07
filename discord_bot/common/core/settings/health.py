@@ -1,8 +1,8 @@
-"""Periodic self-check of the bot process.
+"""Self-check and self-restart of the bot process.
 
-The check is global to the process (loaded cogs, command tree, what Discord
-has published per guild), so its cadence is decided by the operator in the
-config file, never per guild from the dashboard.
+Both knobs are global to the process (loaded cogs, command tree, what Discord
+has published per guild, the gateway connection itself), so their values are
+decided by the operator in the config file, never per guild from the dashboard.
 """
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -10,9 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # Below this the check would poll Discord for every guild too often.
 MIN_INTERVAL_MINUTES = 5
 
+# discord.py reconnects on its own after a drop; only an outage much longer
+# than its backoff means the process is stuck and a restart is the way out.
+DEFAULT_GATEWAY_TIMEOUT_MINUTES = 10
+
 
 class HealthSettings(BaseModel):
-    """Configuration for the periodic health check."""
+    """Configuration for the periodic health check and the gateway watchdog."""
 
     interval_minutes: int = Field(
         description=(
@@ -22,9 +26,23 @@ class HealthSettings(BaseModel):
         default=0,
     )
 
+    gateway_timeout_minutes: int = Field(
+        description=(
+            "Minutes the gateway may stay disconnected before the process exits "
+            "so the container restarts it. 0 disables the watchdog."
+        ),
+        default=DEFAULT_GATEWAY_TIMEOUT_MINUTES,
+        ge=0,
+    )
+
     model_config = ConfigDict(
         extra="forbid",
-        json_schema_extra={"example": {"interval_minutes": 60}},
+        json_schema_extra={
+            "example": {
+                "interval_minutes": 60,
+                "gateway_timeout_minutes": DEFAULT_GATEWAY_TIMEOUT_MINUTES,
+            }
+        },
     )
 
     @field_validator("interval_minutes")
@@ -66,3 +84,21 @@ class HealthSettings(BaseModel):
             float: Interval in seconds.
         """
         return float(self.interval_minutes * 60)
+
+    @property
+    def watchdog_enabled(self) -> bool:
+        """Whether a long gateway outage ends the process.
+
+        Returns:
+            bool: True when a timeout is configured.
+        """
+        return self.gateway_timeout_minutes > 0
+
+    @property
+    def gateway_timeout_seconds(self) -> float:
+        """Configured gateway timeout in seconds.
+
+        Returns:
+            float: Timeout in seconds, 0 when disabled.
+        """
+        return float(self.gateway_timeout_minutes * 60)

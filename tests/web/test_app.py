@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from discord_bot.common.core import AppSettings
 from discord_bot.common.services.embed_builder import DEFAULT_EMBED_COLOR_HEX
+from discord_bot.health.status import BotStatus
 from discord_bot.web.app import create_app
 
 
@@ -114,6 +115,59 @@ class TestCreateApp:
 
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
+
+    def test_health_check_reports_bot_status(
+        self,
+        test_app_settings: AppSettings,
+        mock_db_service: MagicMock,
+    ) -> None:
+        """With a bot attached the endpoint returns its vitals."""
+        bot = MagicMock()
+        status = BotStatus(
+            status="ok",
+            gateway="connected",
+            disconnected_for_seconds=None,
+            latency_ms=42,
+            guilds=3,
+            health_check="running",
+            problems=[],
+        )
+        app = create_app(test_app_settings, mock_db_service, bot)
+        client = TestClient(app)
+
+        with patch("discord_bot.web.app.build_status", return_value=status) as build:
+            response = client.get("/health")
+
+        build.assert_called_once_with(bot=bot)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "ok"
+        assert body["guilds"] == 3
+        assert body["latency_ms"] == 42
+
+    def test_health_check_fails_when_bot_is_unhealthy(
+        self,
+        test_app_settings: AppSettings,
+        mock_db_service: MagicMock,
+    ) -> None:
+        """Docker only sees the status code, so an unhealthy bot must be a 503."""
+        status = BotStatus(
+            status="error",
+            gateway="closed",
+            disconnected_for_seconds=None,
+            latency_ms=None,
+            guilds=0,
+            health_check="stopped",
+            problems=["bot connection closed"],
+        )
+        app = create_app(test_app_settings, mock_db_service, MagicMock())
+        client = TestClient(app)
+
+        with patch("discord_bot.web.app.build_status", return_value=status):
+            response = client.get("/health")
+
+        assert response.status_code == 503
+        assert response.json()["problems"] == ["bot connection closed"]
 
     def test_http_exception_handler(
         self,

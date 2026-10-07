@@ -20,7 +20,7 @@ from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services import DatabaseService
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.event_bus import get_event_bus
-from discord_bot.health import HealthChecker
+from discord_bot.health import GatewayWatchdog, HealthChecker
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,11 @@ class DiscordBot(commands.Bot):
         self.event_bus = get_event_bus()
         self._monitor_task: asyncio.Task[None] | None = None
         self._health_task: asyncio.Task[None] | None = None
+        self._watchdog_task: asyncio.Task[None] | None = None
+        # Tracks gateway downtime from on_disconnect/on_resumed/on_ready; its
+        # loop (started in setup_hook when configured) exits the process after
+        # a long outage so the container restarts the bot
+        self.gateway_watchdog = GatewayWatchdog(bot=self)
         # on_ready fires again on every gateway re-IDENTIFY, so startup-only
         # work (rate-limited command sync, BOT_READY event) is done just once
         self._startup_synced = False
@@ -128,9 +133,60 @@ class DiscordBot(commands.Bot):
         # Periodic self-check, process-wide; the operator sets the cadence in
         # the config (health.interval_minutes), 0 keeps it off
         if self.settings.health.enabled:
-            self._health_task = asyncio.create_task(HealthChecker(bot=self).run())
+            self._start_health_task()
+
+        if self.settings.health.watchdog_enabled:
+            self._watchdog_task = asyncio.create_task(self.gateway_watchdog.run())
 
         logger.info("Setup hook completed")
+
+    def _start_health_task(self) -> None:
+        """Run the health checker as a supervised task.
+
+        The checker already survives errors inside a pass; this guards the
+        loop itself, so a crash is logged and a fresh task takes over instead
+        of the check quietly disappearing until the next restart.
+        """
+        task = asyncio.create_task(HealthChecker(bot=self).run())
+        task.add_done_callback(self._on_health_task_done)
+        self._health_task = task
+
+    def _on_health_task_done(self, task: asyncio.Task[None]) -> None:
+        """Restart the health checker if it ended for any reason but cancellation.
+
+        Args:
+            task (asyncio.Task[None]): The finished task.
+        """
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(f"Health check task crashed: {error}", exc_info=error)
+        else:
+            logger.error("Health check task ended unexpectedly")
+        if self.is_closed():
+            return
+        logger.warning("Restarting the health check task")
+        self._start_health_task()
+
+    def health_task_alive(self) -> bool | None:
+        """Whether the periodic health check is running.
+
+        Returns:
+            bool | None: None when the check is disabled in the config, otherwise
+                whether its task exists and has not finished.
+        """
+        if not self.settings.health.enabled:
+            return None
+        return self._health_task is not None and not self._health_task.done()
+
+    async def on_disconnect(self) -> None:
+        """Start the gateway downtime clock."""
+        self.gateway_watchdog.record_disconnect()
+
+    async def on_resumed(self) -> None:
+        """Stop the gateway downtime clock after a resumed session."""
+        self.gateway_watchdog.record_connected()
 
     async def _on_app_command_error(
         self,
@@ -268,6 +324,7 @@ class DiscordBot(commands.Bot):
 
     async def on_ready(self) -> None:
         """Event handler when the bot is ready."""
+        self.gateway_watchdog.record_connected()
         if self.user:
             logger.info(f"Bot connected as {self.user.name} (ID: {self.user.id})")
             logger.info(f"Connected to {len(self.guilds)} server(s)")
@@ -439,8 +496,9 @@ class DiscordBot(commands.Bot):
         """Clean shutdown of the bot."""
         logger.info("Shutting down the bot...")
 
-        # Stop the background tasks (event loop monitor, health check)
-        for task in (self._monitor_task, self._health_task):
+        # Stop the background tasks (event loop monitor, health check, watchdog).
+        # The watchdog goes first so a slow shutdown never reads as an outage
+        for task in (self._watchdog_task, self._monitor_task, self._health_task):
             if task and not task.done():
                 task.cancel()
                 try:
