@@ -10,8 +10,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
-from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import (
     KeyedLocks,
     TTLCache,
@@ -37,10 +37,10 @@ from discord_bot.roles.service import ReactionRolesService, panel_name_locks, pa
 
 logger = logging.getLogger(__name__)
 
-# Reactions fire for every message in a guild, so the enabled flag and the set of
-# posted panel messages are cached per guild. Both are invalidated explicitly on
-# toggle / panel changes; the TTL only bounds staleness if a notification is missed.
-_ENABLED_CACHE_TTL_SECONDS = 60.0
+# Reactions fire for every message in a guild, so the enabled flag + config and
+# the set of posted panel messages are cached per guild. Both are invalidated
+# explicitly on toggle / config / panel changes; the TTL only bounds staleness
+# if a notification is missed.
 _PANEL_MESSAGES_CACHE_TTL_SECONDS = 300.0
 
 DEFAULT_COMMAND_PREFIX = "roles"
@@ -60,8 +60,8 @@ class RolesCog(commands.Cog):
         self._registered_commands: dict[int, dict[str, str]] = {}
         # User locks to prevent race conditions
         self._user_locks = KeyedLocks()
-        # Per-guild caches for the reaction hot path
-        self._enabled_cache: TTLCache[int, bool] = TTLCache(ttl_seconds=_ENABLED_CACHE_TTL_SECONDS)
+        # Per-guild caches for the reaction hot path and the command handlers
+        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         self._panel_messages_cache: TTLCache[int, frozenset[tuple[int, int]]] = TTLCache(
             ttl_seconds=_PANEL_MESSAGES_CACHE_TTL_SECONDS
         )
@@ -360,7 +360,7 @@ class RolesCog(commands.Cog):
             guild (discord.Guild): Guild the bot left.
         """
         await self._unregister_guild_commands(guild)
-        self._enabled_cache.invalidate(guild.id)
+        self._config_cache.invalidate(guild.id)
         self._panel_messages_cache.invalidate(guild.id)
 
     @commands.Cog.listener()
@@ -412,7 +412,7 @@ class RolesCog(commands.Cog):
             return
 
         # Check if cog is enabled (cached: this runs for every reaction in the guild)
-        if not await self._is_cog_enabled_cached(guild.id):
+        if not await self._is_cog_enabled(guild.id):
             return
 
         # Skip messages that are not posted panels without touching the database
@@ -423,19 +423,6 @@ class RolesCog(commands.Cog):
         # Acquire user lock to prevent race conditions
         async with self._user_locks.acquire(payload.user_id):
             await self._process_reaction(payload, guild, is_add)
-
-    async def _is_cog_enabled_cached(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild, cached per guild.
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            bool: True if enabled
-        """
-        return await self._enabled_cache.get_or_load(
-            key=guild_id, loader=lambda: self._is_cog_enabled(guild_id)
-        )
 
     async def _get_panel_messages_cached(self, guild_id: int) -> frozenset[tuple[int, int]]:
         """Get the (channel_id, message_id) pairs of posted panels, cached per guild.
@@ -991,6 +978,7 @@ class RolesCog(commands.Cog):
             guild: Guild where configuration changed
             keys: List of configuration keys that changed
         """
+        self._config_cache.invalidate(guild.id)
         keys_set = set(keys)
 
         # Re-register commands if prefix changed
@@ -1006,7 +994,7 @@ class RolesCog(commands.Cog):
             guild: Guild where state changed
             enabled: True if enabled, False if disabled
         """
-        self._enabled_cache.invalidate(guild.id)
+        self._config_cache.invalidate(guild.id)
         if enabled:
             logger.info(f"[{guild.name}] Roles cog enabled, registering commands...")
             await self._register_guild_commands(guild)
@@ -1018,30 +1006,26 @@ class RolesCog(commands.Cog):
             await self._sync_guild_commands(guild)
 
     async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild.
+        """Check if the cog is enabled for a guild (cached).
 
         Args:
-            guild_id: Guild ID
+            guild_id (int): Guild ID
 
         Returns:
             bool: True if enabled
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).enabled
 
     async def _get_config(self, guild_id: int) -> dict[str, Any]:
-        """Get all config for this cog.
+        """Get all config for this cog (cached).
 
         Args:
-            guild_id: Guild ID
+            guild_id (int): Guild ID
 
         Returns:
             dict[str, Any]: Configuration values
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).config
 
     # ===== AUTOCOMPLETE =====
 

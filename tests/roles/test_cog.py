@@ -1110,13 +1110,13 @@ class TestReactionCaching:
         await enable_cog_for_guild(test_database, mock_guild.id)
 
         await roles_cog.on_raw_reaction_add(self._payload(mock_guild.id, 1, mock_member.id))
-        assert len(roles_cog._enabled_cache) == 1
+        assert len(roles_cog._config_cache) == 1
         assert len(roles_cog._panel_messages_cache) == 1
 
         with patch.object(roles_cog, "_unregister_guild_commands", new=AsyncMock()):
             await roles_cog.on_guild_remove(mock_guild)
 
-        assert len(roles_cog._enabled_cache) == 0
+        assert len(roles_cog._config_cache) == 0
         assert len(roles_cog._panel_messages_cache) == 0
 
 
@@ -3416,6 +3416,8 @@ class TestRegisterGuildCommands:
                 value="myroles",
             )
             await session.commit()
+        # The dashboard callback invalidates the cache after a change
+        roles_cog._config_cache.invalidate(mock_guild.id)
 
         # Second registration with new prefix
         await roles_cog._register_guild_commands(mock_guild)
@@ -3441,6 +3443,8 @@ class TestRegisterGuildCommands:
                 guild_id=mock_guild.id, cog_name=COG_NAME, enabled=False
             )
             await session.commit()
+        # The dashboard callback invalidates the cache after a toggle
+        roles_cog._config_cache.invalidate(mock_guild.id)
 
         # Try to register again (should unregister)
         await roles_cog._register_guild_commands(mock_guild)
@@ -4719,6 +4723,34 @@ class TestOnConfigChanged:
 
         # Should re-register
         assert roles_cog.bot.tree.add_command.call_count > initial_call_count
+
+    async def test_invalidates_cached_config(
+        self,
+        roles_cog: RolesCog,
+        mock_guild: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """A dashboard change is visible on the next cached read, with no TTL wait."""
+        await enable_cog_for_guild(test_database, mock_guild.id)
+        before = await roles_cog._get_config(mock_guild.id)
+        assert before.get(ConfigKey.MANAGE_ROLES) != [42]
+
+        async with test_database.session() as session:
+            config_service = ConfigService(session)
+            await config_service.set_value(
+                guild_id=mock_guild.id,
+                cog_name=COG_NAME,
+                key=ConfigKey.MANAGE_ROLES,
+                value=[42],
+            )
+            await session.commit()
+
+        # Still cached until the cog is told about the change
+        assert (await roles_cog._get_config(mock_guild.id)).get(ConfigKey.MANAGE_ROLES) != [42]
+
+        await roles_cog.on_config_changed(mock_guild, [ConfigKey.MANAGE_ROLES])
+
+        assert (await roles_cog._get_config(mock_guild.id)).get(ConfigKey.MANAGE_ROLES) == [42]
 
     async def test_ignores_non_prefix_changes(
         self,
