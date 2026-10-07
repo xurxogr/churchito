@@ -27,7 +27,7 @@ def web_settings() -> WebSettings:
         enabled=True,
         host="127.0.0.1",
         port=8000,
-        secret_key="test_secret_key_for_testing",
+        secret_key="test-secret-key-long-enough-for-https-only-mode",
         client_id="test_client_id",
         client_secret="test_client_secret",
         redirect_uri="http://localhost:8000/auth/callback",

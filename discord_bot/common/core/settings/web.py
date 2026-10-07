@@ -6,6 +6,22 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 # Discord snowflakes encode timestamp from their epoch (1420070400000)
 MIN_DISCORD_SNOWFLAKE = 10_000_000_000_000_000  # ~17 digits minimum
 
+# Session cookies and CSRF tokens are signed with secret_key: anyone who guesses
+# it can forge a login as any user. 32 characters (~192 bits of token_urlsafe
+# output) is the floor for a production key.
+MIN_SECRET_KEY_LENGTH = 32
+
+# Values shipped in templates and docs that must never reach production.
+PLACEHOLDER_SECRET_KEYS = frozenset(
+    {
+        "change-this-secret-key",
+        "your-secret-key-here",
+        "random-secret-key",
+        "changeme",
+        "secret",
+    }
+)
+
 
 class WebSettings(BaseModel):
     """Configuration for web dashboard with Discord OAuth."""
@@ -97,23 +113,54 @@ class WebSettings(BaseModel):
                 )
         return v
 
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key_not_placeholder(cls, v: str) -> str:
+        """Reject the placeholder keys that ship in config templates and docs.
+
+        Args:
+            v (str): Configured secret key
+
+        Returns:
+            str: The validated key
+
+        Raises:
+            ValueError: If the key is a known placeholder
+        """
+        if v.strip().lower() in PLACEHOLDER_SECRET_KEYS:
+            raise ValueError(
+                "secret_key (WEB__SECRET_KEY) is still the placeholder value; generate one with "
+                "`python -c 'import secrets; print(secrets.token_urlsafe(48))'`"
+            )
+        return v
+
     @model_validator(mode="after")
     def validate_secret_key_required(self) -> WebSettings:
-        """Require secret_key for a production (https_only) dashboard.
+        """Require a real secret_key for a production (https_only) dashboard.
 
         Without a persistent key each process signs sessions and CSRF cookies with a
         different random key, silently invalidating them across workers and restarts.
+        A short key is brute-forceable and lets an attacker forge any session.
 
         Returns:
             WebSettings: The validated settings
 
         Raises:
-            ValueError: If the dashboard is enabled with https_only and no secret_key
+            ValueError: If the dashboard is enabled with https_only and the key is
+                missing or shorter than MIN_SECRET_KEY_LENGTH
         """
-        if self.enabled and self.https_only and not self.secret_key:
+        if not (self.enabled and self.https_only):
+            return self
+        if not self.secret_key:
             raise ValueError(
                 "secret_key (WEB__SECRET_KEY) is required when the web dashboard is "
                 "enabled with https_only=True; set it or disable https_only for local development"
+            )
+        if len(self.secret_key) < MIN_SECRET_KEY_LENGTH:
+            raise ValueError(
+                f"secret_key (WEB__SECRET_KEY) must be at least {MIN_SECRET_KEY_LENGTH} "
+                "characters when https_only=True; generate one with "
+                "`python -c 'import secrets; print(secrets.token_urlsafe(48))'`"
             )
         return self
 
@@ -125,7 +172,7 @@ class WebSettings(BaseModel):
                 "host": "0.0.0.0",  # noqa: S104
                 "port": 8000,
                 "root_path": "/bot",
-                "secret_key": "your-secret-key-here",
+                "secret_key": "<output of secrets.token_urlsafe(48)>",
                 "client_id": "your-discord-client-id",
                 "client_secret": "your-discord-client-secret",
                 "redirect_uri": "http://localhost:8000/auth/callback",

@@ -6,7 +6,11 @@ from discord_bot.common.core import AppSettings, get_settings
 from discord_bot.common.core.settings.bot import BotSettings
 from discord_bot.common.core.settings.database import DatabaseSettings
 from discord_bot.common.core.settings.logging import LoggingSettings
-from discord_bot.common.core.settings.web import MIN_DISCORD_SNOWFLAKE, WebSettings
+from discord_bot.common.core.settings.web import (
+    MIN_DISCORD_SNOWFLAKE,
+    MIN_SECRET_KEY_LENGTH,
+    WebSettings,
+)
 
 
 def test_bot_settings_default() -> None:
@@ -122,6 +126,36 @@ class TestWebSettings:
         settings = WebSettings(enabled=False, https_only=True, secret_key="")
 
         assert settings.secret_key == ""
+
+    @pytest.mark.parametrize(
+        "placeholder", ["change-this-secret-key", "Your-Secret-Key-Here", " random-secret-key "]
+    )
+    def test_rejects_placeholder_secret_key(self, placeholder: str) -> None:
+        """Template placeholders are refused even for a disabled or local dashboard."""
+        with pytest.raises(ValueError) as exc_info:
+            WebSettings(enabled=False, secret_key=placeholder)
+
+        assert "placeholder" in str(exc_info.value)
+
+    def test_enabled_https_only_requires_long_secret_key(self) -> None:
+        """A production key shorter than MIN_SECRET_KEY_LENGTH is refused."""
+        with pytest.raises(ValueError) as exc_info:
+            WebSettings(enabled=True, https_only=True, secret_key="x" * (MIN_SECRET_KEY_LENGTH - 1))
+
+        assert str(MIN_SECRET_KEY_LENGTH) in str(exc_info.value)
+
+    def test_enabled_https_only_accepts_long_secret_key(self) -> None:
+        """A key of MIN_SECRET_KEY_LENGTH characters passes."""
+        key = "x" * MIN_SECRET_KEY_LENGTH
+        settings = WebSettings(enabled=True, https_only=True, secret_key=key)
+
+        assert len(settings.secret_key) == MIN_SECRET_KEY_LENGTH
+
+    def test_short_secret_key_allowed_without_https_only(self) -> None:
+        """Local development keeps accepting short keys."""
+        settings = WebSettings(enabled=True, https_only=False, secret_key="dev")
+
+        assert settings.secret_key == "dev"
 
     def test_min_discord_snowflake_constant(self) -> None:
         """Test that the MIN_DISCORD_SNOWFLAKE constant is reasonable."""
