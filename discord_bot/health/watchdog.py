@@ -6,6 +6,9 @@ failing, or the client gave up, and the process sits there serving the web
 dashboard with a dead bot behind it. Docker restarts a container whose process
 exits, not one it merely marks unhealthy, so the repair is to exit with a
 failure code and let the restart policy bring a fresh process up.
+
+The watchdog knows nothing about the bot: the bot feeds it gateway events and
+it keeps a clock.
 """
 
 import asyncio
@@ -13,10 +16,6 @@ import logging
 import sys
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from discord_bot.bot import DiscordBot
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +38,16 @@ def exit_process() -> None:
 class GatewayWatchdog:
     """Track gateway downtime and exit the process past the configured timeout."""
 
-    def __init__(self, *, bot: "DiscordBot", terminate: Callable[[], None] = exit_process) -> None:
-        """Create a watchdog bound to a bot.
+    def __init__(
+        self, *, timeout_seconds: float, terminate: Callable[[], None] = exit_process
+    ) -> None:
+        """Create a watchdog.
 
         Args:
-            bot (DiscordBot): Bot whose connection is watched.
+            timeout_seconds (float): Downtime after which the process exits.
             terminate (Callable[[], None]): Called once the timeout is exceeded.
         """
-        self.bot = bot
+        self.timeout_seconds = timeout_seconds
         self._terminate = terminate
         self._down_since: float | None = None
 
@@ -71,7 +72,7 @@ class GatewayWatchdog:
 
     async def run(self) -> None:
         """Poll the downtime clock until the timeout passes or the task is cancelled."""
-        timeout = self.bot.settings.health.gateway_timeout_seconds
+        timeout = self.timeout_seconds
         logger.info(f"Gateway watchdog started (exit after {timeout:.0f}s offline)")
         try:
             while True:

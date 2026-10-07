@@ -5,14 +5,12 @@ from the same snapshot so they never disagree about what is wrong.
 """
 
 import math
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from discord_bot.common.core.settings.health import DEFAULT_GATEWAY_TIMEOUT_MINUTES
-
-if TYPE_CHECKING:
-    from discord_bot.bot import DiscordBot
+from discord_bot.health.bot_protocol import HealthBot
 
 
 class BotStatus(BaseModel):
@@ -29,11 +27,11 @@ class BotStatus(BaseModel):
     problems: list[str]
 
 
-def build_status(*, bot: "DiscordBot") -> BotStatus:
+def build_status(*, bot: HealthBot) -> BotStatus:
     """Inspect the running bot.
 
     Args:
-        bot (DiscordBot): Bot to inspect.
+        bot (HealthBot): Bot to inspect.
 
     Returns:
         BotStatus: Snapshot with ``status`` set to ``error`` when any problem was found.

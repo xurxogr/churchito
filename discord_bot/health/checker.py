@@ -13,14 +13,11 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
-from typing import TYPE_CHECKING
 
 import discord
 
 from discord_bot.common.utils.command_sync import CommandSyncError, sync_guild_commands
-
-if TYPE_CHECKING:
-    from discord_bot.bot import DiscordBot
+from discord_bot.health.bot_protocol import HealthBot
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +30,11 @@ REPAIR_COOLDOWN = 3600.0
 class HealthChecker:
     """Periodic, process-wide consistency check with self-repair."""
 
-    def __init__(self, *, bot: "DiscordBot") -> None:
+    def __init__(self, *, bot: HealthBot) -> None:
         """Create a checker bound to a bot.
 
         Args:
-            bot (DiscordBot): Running bot whose state is checked.
+            bot (HealthBot): Running bot whose state is checked.
         """
         self.bot = bot
         self._repaired_at: dict[int, float] = {}

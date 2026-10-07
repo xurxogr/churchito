@@ -70,7 +70,9 @@ class DiscordBot(commands.Bot):
         # Tracks gateway downtime from on_disconnect/on_resumed/on_ready; its
         # loop (started in setup_hook when configured) exits the process after
         # a long outage so the container restarts the bot
-        self.gateway_watchdog = GatewayWatchdog(bot=self)
+        self.gateway_watchdog = GatewayWatchdog(
+            timeout_seconds=settings.health.gateway_timeout_seconds
+        )
         # on_ready fires again on every gateway re-IDENTIFY, so startup-only
         # work (rate-limited command sync, BOT_READY event) is done just once
         self._startup_synced = False
