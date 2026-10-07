@@ -344,6 +344,18 @@ async def test_sqlite_pragmas_configured_on_initialize() -> None:
             os.chdir(original_cwd)
 
 
+async def test_engine_pre_pings_pooled_connections() -> None:
+    """Pooled connections are pinged before reuse so dropped ones are replaced silently."""
+    settings = DatabaseSettings(url="sqlite+aiosqlite:///:memory:")
+    db_service = DatabaseService(settings)
+
+    await db_service.initialize()
+    try:
+        assert db_service.engine.pool._pre_ping is True
+    finally:
+        await db_service.close()
+
+
 async def test_postgresql_does_not_configure_sqlite_pragmas() -> None:
     """Test that _configure_sqlite_pragmas is not called for PostgreSQL."""
     settings = DatabaseSettings(url="postgresql+asyncpg://user:pass@localhost/dbname")

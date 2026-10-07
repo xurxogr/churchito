@@ -2,6 +2,8 @@
 
 import logging
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
@@ -17,6 +19,7 @@ from discord_bot.common.services.database import DatabaseService
 from discord_bot.common.services.embed_builder import DEFAULT_EMBED_COLOR_HEX
 from discord_bot.health import build_status
 from discord_bot.i18n import I18nService, get_i18n_service
+from discord_bot.web.auth.oauth import close_client as close_oauth_client
 from discord_bot.web.auth.oauth import router as auth_router
 from discord_bot.web.dependencies import NotAuthenticatedException
 from discord_bot.web.middleware import (
@@ -32,6 +35,20 @@ from discord_bot.web.routers.panels import router as panels_router
 logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Release process-wide resources owned by the web layer on shutdown.
+
+    Args:
+        app (FastAPI): Application being started and stopped.
+
+    Yields:
+        None: Control while the application serves requests.
+    """
+    yield
+    await close_oauth_client()
 
 
 def register_template_globals(templates: Jinja2Templates) -> I18nService:
@@ -73,6 +90,7 @@ def create_app(
         description="Web dashboard for Discord bot configuration",
         version="1.0.0",
         root_path=settings.web.root_path,
+        lifespan=lifespan,
     )
 
     secret_key = settings.web.secret_key

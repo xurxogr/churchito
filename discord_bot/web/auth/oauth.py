@@ -9,6 +9,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from discord_bot.common.utils.shared_http_client import SharedAsyncClient
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -22,6 +24,23 @@ OAUTH_STATE_MAX_AGE = 600
 
 # Bound for each request to Discord during the token exchange
 OAUTH_HTTP_TIMEOUT_SECONDS = 10.0
+
+# One client for every login keeps the TLS connection to Discord warm across callbacks
+_shared_client = SharedAsyncClient(timeout=OAUTH_HTTP_TIMEOUT_SECONDS)
+
+
+def get_client() -> httpx.AsyncClient:
+    """Return the shared HTTP client used for the OAuth token exchange.
+
+    Returns:
+        httpx.AsyncClient: Shared client with a reusable connection pool.
+    """
+    return _shared_client.client()
+
+
+async def close_client() -> None:
+    """Close the shared HTTP client (call on application shutdown)."""
+    await _shared_client.aclose()
 
 
 @router.get("/login")
@@ -114,29 +133,29 @@ async def callback(
     settings = request.app.state.settings.web
 
     try:
-        async with httpx.AsyncClient(timeout=OAUTH_HTTP_TIMEOUT_SECONDS) as client:
-            token_response = await client.post(
-                DISCORD_OAUTH_TOKEN_URL,
-                data={
-                    "client_id": settings.client_id,
-                    "client_secret": settings.client_secret,
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": settings.redirect_uri,
-                },
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            token_response.raise_for_status()
-            tokens = token_response.json()
+        client = get_client()
+        token_response = await client.post(
+            DISCORD_OAUTH_TOKEN_URL,
+            data={
+                "client_id": settings.client_id,
+                "client_secret": settings.client_secret,
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": settings.redirect_uri,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        token_response.raise_for_status()
+        tokens = token_response.json()
 
-            access_token = tokens["access_token"]
+        access_token = tokens["access_token"]
 
-            user_response = await client.get(
-                f"{DISCORD_API_BASE}/users/@me",
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            user_response.raise_for_status()
-            user_data = user_response.json()
+        user_response = await client.get(
+            f"{DISCORD_API_BASE}/users/@me",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        user_response.raise_for_status()
+        user_data = user_response.json()
 
         # Store only user info in session (small, fits in cookie)
         # Guild membership is verified via bot when needed

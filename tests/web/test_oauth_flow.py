@@ -7,7 +7,14 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from discord_bot.web.auth.oauth import OAUTH_HTTP_TIMEOUT_SECONDS, OAUTH_STATE_MAX_AGE, callback
+from discord_bot.web.auth import oauth
+from discord_bot.web.auth.oauth import (
+    OAUTH_HTTP_TIMEOUT_SECONDS,
+    OAUTH_STATE_MAX_AGE,
+    callback,
+    close_client,
+    get_client,
+)
 
 
 class TestOAuthCallbackFlow:
@@ -53,13 +60,11 @@ class TestOAuthCallbackFlow:
         }
         mock_user_response.raise_for_status = MagicMock()
 
-        with patch("discord_bot.web.auth.oauth.httpx.AsyncClient") as mock_client:
+        with patch("discord_bot.web.auth.oauth.get_client") as mock_client:
             mock_instance = AsyncMock()
             mock_instance.post.return_value = mock_token_response
             # Only user info is fetched now (no guilds)
             mock_instance.get.return_value = mock_user_response
-            mock_instance.__aenter__.return_value = mock_instance
-            mock_instance.__aexit__.return_value = None
             mock_client.return_value = mock_instance
 
             response = await callback(mock_request, code="valid_code", state="valid_state")
@@ -73,22 +78,19 @@ class TestOAuthCallbackFlow:
             assert user["username"] == "testuser"
             assert user["avatar"] == "abc123"
             assert "guilds" not in user  # Guilds are no longer stored in session
-            # A hung Discord API must not pin the login worker forever
-            mock_client.assert_called_once_with(timeout=OAUTH_HTTP_TIMEOUT_SECONDS)
+            mock_client.assert_called_once_with()
 
     async def test_callback_http_error(self, mock_request: MagicMock, simple_app: FastAPI) -> None:
         """Test callback with HTTP error."""
         mock_response = MagicMock()
         mock_response.status_code = 401
 
-        with patch("discord_bot.web.auth.oauth.httpx.AsyncClient") as mock_client:
+        with patch("discord_bot.web.auth.oauth.get_client") as mock_client:
             mock_instance = AsyncMock()
             mock_instance.post.return_value = mock_response
             mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
                 "Unauthorized", request=MagicMock(), response=mock_response
             )
-            mock_instance.__aenter__.return_value = mock_instance
-            mock_instance.__aexit__.return_value = None
             mock_client.return_value = mock_instance
 
             response = await callback(mock_request, code="valid_code", state="valid_state")
@@ -100,17 +102,28 @@ class TestOAuthCallbackFlow:
         self, mock_request: MagicMock, simple_app: FastAPI
     ) -> None:
         """Test callback with generic error."""
-        with patch("discord_bot.web.auth.oauth.httpx.AsyncClient") as mock_client:
+        with patch("discord_bot.web.auth.oauth.get_client") as mock_client:
             mock_instance = AsyncMock()
             mock_instance.post.side_effect = Exception("Network error")
-            mock_instance.__aenter__.return_value = mock_instance
-            mock_instance.__aexit__.return_value = None
             mock_client.return_value = mock_instance
 
             response = await callback(mock_request, code="valid_code", state="valid_state")
 
             assert response.status_code == 307
             assert "error=unknown" in response.headers["location"]
+
+    async def test_shared_client_is_reused_and_bounded(self) -> None:
+        """Every login reuses one client whose requests time out on a hung Discord API."""
+        await close_client()
+        try:
+            first = get_client()
+            assert get_client() is first
+            assert first.timeout == httpx.Timeout(OAUTH_HTTP_TIMEOUT_SECONDS)
+            assert oauth._shared_client.is_open
+        finally:
+            await close_client()
+        assert not oauth._shared_client.is_open
+        assert first.is_closed
 
     async def test_callback_with_oauth_error(self, mock_request: MagicMock) -> None:
         """Test callback with OAuth error."""

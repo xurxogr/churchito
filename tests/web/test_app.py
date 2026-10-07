@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from discord_bot.common.core import AppSettings
 from discord_bot.common.services.embed_builder import DEFAULT_EMBED_COLOR_HEX
 from discord_bot.health.status import BotStatus
-from discord_bot.web.app import create_app
+from discord_bot.web.app import create_app, lifespan
 
 
 class TestCreateApp:
@@ -85,6 +85,20 @@ class TestCreateApp:
 
         with pytest.raises(ValueError, match="WEB__SECRET_KEY"):
             create_app(test_app_settings, mock_db_service)
+
+    async def test_lifespan_closes_oauth_client_on_shutdown(
+        self,
+        test_app_settings: AppSettings,
+        mock_db_service: MagicMock,
+    ) -> None:
+        """Shutting the app down releases the shared OAuth HTTP client."""
+        app = create_app(test_app_settings, mock_db_service)
+
+        with patch("discord_bot.web.app.close_oauth_client") as close_oauth_client:
+            async with lifespan(app):
+                close_oauth_client.assert_not_called()
+
+        close_oauth_client.assert_awaited_once_with()
 
     def test_includes_routers(
         self,

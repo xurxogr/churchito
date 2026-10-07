@@ -140,10 +140,14 @@ class DatabaseService:
         # Ensure database directory exists (for SQLite)
         self._ensure_database_directory()
 
+        # pool_pre_ping issues a cheap ping before reusing a pooled connection so a
+        # connection dropped by the server (or a stale one after a long idle) is
+        # replaced instead of surfacing as an error on the first query.
         self._engine = create_async_engine(
             self.settings.url,
             echo=self.settings.echo,
             pool_recycle=self.settings.pool_recycle,
+            pool_pre_ping=True,
         )
 
         # Configure PRAGMAs for SQLite
