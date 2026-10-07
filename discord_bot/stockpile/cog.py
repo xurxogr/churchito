@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from discord_bot.bot import DiscordBot
 from discord_bot.common.schemas.embed_section import EmbedConfig
+from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.embed_builder import PlaceholderContext, build_embed
@@ -95,6 +96,11 @@ class StockpileCog(commands.Cog):
         # one at a time: both would otherwise delete the same stored ID and
         # leave the extra message they post orphaned in the channel
         self._pinned_locks = KeyedLocks()
+        # Per-guild enabled flag + config: every command, autocomplete and
+        # role filter reads them, so they are served from memory and
+        # invalidated on config changes, toggles, guild removal and after
+        # the cog stores the pinned message IDs itself
+        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
 
     def get_locked_options(self) -> dict[str, dict[str, Any]]:
         """Get options locked by deployment configuration.
@@ -478,6 +484,7 @@ class StockpileCog(commands.Cog):
             guild (discord.Guild): Guild the bot left.
         """
         await self._unregister_guild_commands(guild)
+        self._config_cache.invalidate(guild.id)
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
@@ -511,6 +518,7 @@ class StockpileCog(commands.Cog):
             guild (discord.Guild): Guild where configuration changed
             keys (list[str]): List of configuration keys that changed
         """
+        self._config_cache.invalidate(guild.id)
         keys_set = set(keys)
 
         # Keys that affect command registration
@@ -547,6 +555,7 @@ class StockpileCog(commands.Cog):
             guild (discord.Guild): Guild where state changed
             enabled (bool): True if enabled, False if disabled
         """
+        self._config_cache.invalidate(guild.id)
         if enabled:
             logger.info(f"[{guild.name}] Stockpile cog enabled, registering commands...")
             await self._register_guild_commands(guild)
@@ -562,7 +571,7 @@ class StockpileCog(commands.Cog):
             await self._delete_pinned_message(guild)
 
     async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild.
+        """Check if the cog is enabled for a guild (cached).
 
         Args:
             guild_id (int): Guild ID
@@ -570,12 +579,10 @@ class StockpileCog(commands.Cog):
         Returns:
             bool: True if enabled
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).enabled
 
     async def _get_config(self, guild_id: int) -> dict[str, Any]:
-        """Get all config for this cog.
+        """Get all config for this cog (cached).
 
         Args:
             guild_id (int): Guild ID
@@ -583,9 +590,7 @@ class StockpileCog(commands.Cog):
         Returns:
             dict[str, Any]: Configuration values
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).config
 
     async def _update_pinned_message(self, guild: discord.Guild) -> None:
         """Update the pinned message showing all stockpiles.
@@ -668,6 +673,7 @@ class StockpileCog(commands.Cog):
                 guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, channel.id
             )
             await session.commit()
+            self._config_cache.invalidate(guild.id)
             logger.info(f"[{guild.name}] Pinned message updated in #{channel.name}")
 
     async def _delete_pinned_message(self, guild: discord.Guild) -> None:
@@ -692,6 +698,7 @@ class StockpileCog(commands.Cog):
             await config_service.set_value(guild.id, COG_NAME, ConfigKey.PINNED_MESSAGE_ID, None)
             await config_service.set_value(guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, None)
             await session.commit()
+            self._config_cache.invalidate(guild.id)
             logger.info(f"[{guild.name}] Pinned message deleted")
 
     async def _check_channel(

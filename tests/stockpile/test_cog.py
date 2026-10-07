@@ -190,6 +190,74 @@ class TestGetConfig:
         assert result.get(ConfigKey.ADD_ROLES) == [100, 200]
 
 
+async def _set_add_roles(database: DatabaseService, guild_id: int, roles: list[int]) -> None:
+    """Store ADD_ROLES for a guild directly in the database."""
+    async with database.session() as session:
+        config_service = ConfigService(session)
+        await config_service.set_value(
+            guild_id=guild_id, cog_name=COG_NAME, key=ConfigKey.ADD_ROLES, value=roles
+        )
+        await session.commit()
+
+
+class TestConfigCache:
+    """The enabled flag and config are cached per guild and invalidated on changes."""
+
+    async def test_repeated_reads_open_one_session(
+        self, stockpile_cog: StockpileCog, test_database: DatabaseService
+    ) -> None:
+        """A second read within the TTL is served from memory."""
+        await stockpile_cog._get_config(123)
+        with patch.object(stockpile_cog.bot.database, "session") as mock_session:
+            await stockpile_cog._get_config(123)
+            await stockpile_cog._is_cog_enabled(123)
+        mock_session.assert_not_called()
+
+    async def test_on_config_changed_invalidates(
+        self, stockpile_cog: StockpileCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """A dashboard change is visible on the next read."""
+        assert (await stockpile_cog._get_config(mock_guild.id)).get(ConfigKey.ADD_ROLES) != [7]
+        await _set_add_roles(test_database, mock_guild.id, [7])
+        assert (await stockpile_cog._get_config(mock_guild.id)).get(ConfigKey.ADD_ROLES) != [7]
+
+        await stockpile_cog.on_config_changed(mock_guild, [ConfigKey.ADD_ROLES])
+
+        assert (await stockpile_cog._get_config(mock_guild.id)).get(ConfigKey.ADD_ROLES) == [7]
+
+    async def test_on_cog_toggled_invalidates(
+        self, stockpile_cog: StockpileCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Enabling the cog from the dashboard takes effect immediately."""
+        assert await stockpile_cog._is_cog_enabled(mock_guild.id) is False
+        async with test_database.session() as session:
+            config_service = ConfigService(session)
+            await config_service.set_cog_enabled(
+                guild_id=mock_guild.id, cog_name=COG_NAME, enabled=True
+            )
+            await session.commit()
+
+        with (
+            patch.object(stockpile_cog, "_register_guild_commands", new=AsyncMock()),
+            patch.object(stockpile_cog, "_update_pinned_message", new=AsyncMock()),
+        ):
+            await stockpile_cog.on_cog_toggled(mock_guild, enabled=True)
+
+        assert await stockpile_cog._is_cog_enabled(mock_guild.id) is True
+
+    async def test_on_guild_remove_drops_cache(
+        self, stockpile_cog: StockpileCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Leaving a guild drops its cached configuration."""
+        await stockpile_cog._get_config(mock_guild.id)
+        assert len(stockpile_cog._config_cache) == 1
+
+        with patch.object(stockpile_cog, "_unregister_guild_commands", new=AsyncMock()):
+            await stockpile_cog.on_guild_remove(mock_guild)
+
+        assert len(stockpile_cog._config_cache) == 0
+
+
 # ===== AUTOCOMPLETE TESTS =====
 
 
@@ -4582,6 +4650,9 @@ class TestUpdatePinnedMessage:
             )
             await session.commit()
 
+        # Prime the cache so the test proves the write invalidates it
+        assert (await stockpile_cog._get_config(guild_id)).get(ConfigKey.PINNED_MESSAGE_ID) is None
+
         await stockpile_cog._update_pinned_message(mock_guild)
 
         # Check that message ID was saved
@@ -4590,6 +4661,10 @@ class TestUpdatePinnedMessage:
             config = await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
             assert config.get(ConfigKey.PINNED_MESSAGE_ID) == 999888777
             assert config.get(ConfigKey.PINNED_CHANNEL_ID) == 12345
+
+        # And the cached config sees it without waiting for the TTL
+        cached = await stockpile_cog._get_config(guild_id)
+        assert cached.get(ConfigKey.PINNED_MESSAGE_ID) == 999888777
 
     @patch("discord_bot.stockpile.cog.delete_message")
     async def test_deletes_old_message_before_creating_new(
@@ -4823,6 +4898,10 @@ class TestDeletePinnedMessage:
             )
             await session.commit()
 
+        # Prime the cache so the test proves the write invalidates it
+        primed = await stockpile_cog._get_config(guild_id)
+        assert primed.get(ConfigKey.PINNED_MESSAGE_ID) == 123456
+
         await stockpile_cog._delete_pinned_message(mock_guild)
 
         # Should call delete_message
@@ -4834,6 +4913,9 @@ class TestDeletePinnedMessage:
             config = await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
             assert config.get(ConfigKey.PINNED_MESSAGE_ID) is None
             assert config.get(ConfigKey.PINNED_CHANNEL_ID) is None
+
+        # And the cached config sees it without waiting for the TTL
+        assert (await stockpile_cog._get_config(guild_id)).get(ConfigKey.PINNED_MESSAGE_ID) is None
 
 
 class TestOnConfigChangedPinnedMessage:
