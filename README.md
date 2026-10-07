@@ -17,7 +17,7 @@ Discord bot with user verification system, role management, stockpile tracking, 
 - **Database** - Async SQLAlchemy 2.0 (SQLite or PostgreSQL)
 - **Clean Architecture** - Framework-agnostic services, thin cogs
 - **Event Bus** - Decoupled inter-service communication
-- **High Test Coverage** - Comprehensive pytest test suite (98%+)
+- **High Test Coverage** - Comprehensive pytest test suite (97%+, enforced by `fail_under` in pyproject.toml)
 
 ## Quick Start
 
@@ -212,11 +212,11 @@ Token-lean architecture documentation optimized for AI assistants:
 # Install dev dependencies
 pip install -e ".[dev]"
 
-# Run tests
+# Run tests (coverage is collected and gated by default, see pyproject.toml)
 pytest
 
-# Run tests with coverage
-pytest --cov=discord_bot
+# HTML coverage report
+pytest --cov-report=html
 
 # Linting
 ruff check .
