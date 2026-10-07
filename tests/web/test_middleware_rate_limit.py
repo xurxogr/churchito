@@ -207,6 +207,32 @@ class TestRateLimitMiddlewareIntegration:
 
         return TestClient(app)
 
+    def test_limits_apply_behind_root_path(self) -> None:
+        """With root_path the limits match the route path, not the proxied full path."""
+        from fastapi import FastAPI
+
+        from discord_bot.web.middleware.rate_limit import RateLimitMiddleware
+
+        app = FastAPI(root_path="/bot")
+        app.add_middleware(RateLimitMiddleware)
+
+        @app.get("/auth/login")
+        async def login() -> dict[str, str]:
+            return {"status": "ok"}
+
+        @app.post("/guild/123/cog/test/toggle")
+        async def toggle() -> dict[str, str]:
+            return {"status": "ok"}
+
+        client = TestClient(app)
+        for _ in range(10):
+            assert client.get("/bot/auth/login").status_code == 200
+        assert client.get("/bot/auth/login").status_code == 429
+
+        for _ in range(30):
+            assert client.post("/bot/guild/123/cog/test/toggle").status_code == 200
+        assert client.post("/bot/guild/123/cog/test/toggle").status_code == 429
+
     def test_allows_requests_under_limit(self, app_with_rate_limit: TestClient) -> None:
         """Test that it allows requests under the limit."""
         for _ in range(5):

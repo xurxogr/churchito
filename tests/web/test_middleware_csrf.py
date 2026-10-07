@@ -142,6 +142,29 @@ class TestCSRFMiddlewareIntegration:
         response = app_with_csrf.post("/health")
         assert response.status_code == 200
 
+    def test_exempt_path_is_matched_behind_root_path(self) -> None:
+        """The exemption matches the route path even when the app has a root_path."""
+        from fastapi import FastAPI
+        from starlette.middleware.sessions import SessionMiddleware
+
+        from discord_bot.web.middleware.csrf import CSRFMiddleware
+
+        app = FastAPI(root_path="/bot")
+        app.add_middleware(CSRFMiddleware)
+        app.add_middleware(SessionMiddleware, secret_key="test-secret")
+
+        @app.post("/health")
+        async def health() -> dict[str, str]:
+            return {"status": "ok"}
+
+        @app.post("/submit")
+        async def submit() -> dict[str, str]:
+            return {"status": "ok"}
+
+        client = TestClient(app)
+        assert client.post("/bot/health").status_code == 200
+        assert client.post("/bot/submit").status_code == 403
+
     def test_post_with_form_token_passes(self, app_with_csrf: TestClient) -> None:
         """Test that POST with token in form passes."""
         # First get the token

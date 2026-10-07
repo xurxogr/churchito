@@ -7,6 +7,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from discord_bot.web.middleware.route_path import get_route_path
+
 CSRF_TOKEN_KEY = "csrf_token"  # noqa: S105 - Key name, not a secret
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_FORM_FIELD = "csrf_token"
@@ -77,8 +79,8 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             response: Response = await call_next(request)
             return response
 
-        # Check if the route is exempt
-        if _is_exempt(request.url.path):
+        # Check if the route is exempt (route path, i.e. without root_path)
+        if _is_exempt(get_route_path(request.scope)):
             response = await call_next(request)
             return response
 

@@ -18,6 +18,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp
 
+from discord_bot.web.middleware.route_path import get_route_path
+
 # Rate limits configuration by route
 RATE_LIMITS: dict[str, tuple[int, int]] = {
     # (requests, window_seconds)
@@ -152,7 +154,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """Process request applying rate limiting."""
         self._periodic_cleanup()
 
-        path = request.url.path
+        # RATE_LIMITS and the /guild/ prefix are route paths: behind a proxy
+        # (root_path="/bot") request.url.path is "/bot/auth/login" and would
+        # never match, silently disabling every limit
+        path = get_route_path(request.scope)
         method = request.method
 
         limit = self._get_limit(path, method)
