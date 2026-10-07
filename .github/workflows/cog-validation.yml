@@ -37,6 +37,10 @@ jobs:
         run: |
           mypy discord_bot/
 
+      - name: Audit dependencies for known vulnerabilities
+        run: |
+          pip-audit --skip-editable
+
       - name: Validate cog structure
         run: |
           python scripts/validate_cog_structure.py
