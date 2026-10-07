@@ -14,6 +14,7 @@ import logging
 import re
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urljoin
 
 import discord
 import httpx
@@ -23,6 +24,7 @@ from discord_bot.common.utils.shared_http_client import SharedAsyncClient
 from discord_bot.common.utils.ttl_cache import TTLCache
 from discord_bot.verification.enums import ConfigKey
 from discord_bot.verification.formatters import format_message
+from discord_bot.verification.handlers.template_url import resolve_public_url
 from discord_bot.verification.models import VerificationRequest
 
 logger = logging.getLogger(__name__)
@@ -32,9 +34,12 @@ logger = logging.getLogger(__name__)
 # who replace the image behind the same URL see the change once this expires.
 TEMPLATE_CACHE_TTL_SECONDS = 600.0
 TEMPLATE_FETCH_TIMEOUT_SECONDS = 10.0
+# Redirects are followed by hand so every hop is checked against private
+# networks (an image host redirecting to 169.254.169.254 must be refused)
+MAX_TEMPLATE_REDIRECTS = 3
 
 _template_cache: TTLCache[str, bytes | None] = TTLCache(ttl_seconds=TEMPLATE_CACHE_TTL_SECONDS)
-_template_client = SharedAsyncClient(timeout=TEMPLATE_FETCH_TIMEOUT_SECONDS, follow_redirects=True)
+_template_client = SharedAsyncClient(timeout=TEMPLATE_FETCH_TIMEOUT_SECONDS, follow_redirects=False)
 
 # Name source choices (stored in config as plain strings)
 NAME_SOURCE_IN_GAME = "in_game"
@@ -383,7 +388,7 @@ def clear_template_cache() -> None:
 
 
 async def _download_template(url: str, client: httpx.AsyncClient) -> bytes | None:
-    """Download a template image, giving up as soon as it exceeds the size limit.
+    """Download a template image, following a few redirects and checking every hop.
 
     Args:
         url (str): Template URL.
@@ -392,24 +397,51 @@ async def _download_template(url: str, client: httpx.AsyncClient) -> bytes | Non
     Returns:
         bytes | None: Image bytes, or None on any failure.
     """
+    current = url
     try:
-        async with client.stream("GET", url) as response:
-            if response.status_code != 200:
-                logger.warning(
-                    f"Welcome card template fetch returned {response.status_code}: {url}"
-                )
+        for _ in range(MAX_TEMPLATE_REDIRECTS + 1):
+            problem = await resolve_public_url(current)
+            if problem:
+                logger.warning(f"Welcome card template refused: {problem} ({current})")
                 return None
-            # The admin controls this URL: refuse an oversized body from the
-            # headers when possible and stop reading as soon as it grows past
-            # the limit instead of buffering the whole thing in memory first
-            declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
-                logger.warning(f"Welcome card template too large ({declared} bytes): {url}")
-                return None
-            return await _read_up_to_limit(response=response, url=url)
+            redirect_to, content = await _request_template(url=current, client=client)
+            if redirect_to is None:
+                return content
+            current = redirect_to
     except Exception as exc:
         logger.warning(f"Failed to fetch welcome card template {url}: {exc}")
         return None
+    logger.warning(f"Welcome card template redirected too many times: {url}")
+    return None
+
+
+async def _request_template(
+    *, url: str, client: httpx.AsyncClient
+) -> tuple[str | None, bytes | None]:
+    """Perform one request, giving up as soon as the body exceeds the size limit.
+
+    Args:
+        url (str): URL to request.
+        client (httpx.AsyncClient): HTTP client used for the request.
+
+    Returns:
+        tuple[str | None, bytes | None]: (redirect target, image bytes). The
+            target is set on a redirect; otherwise the bytes, or None on failure.
+    """
+    async with client.stream("GET", url) as response:
+        if response.is_redirect:
+            return urljoin(url, response.headers["location"]), None
+        if response.status_code != 200:
+            logger.warning(f"Welcome card template fetch returned {response.status_code}: {url}")
+            return None, None
+        # The admin controls this URL: refuse an oversized body from the
+        # headers when possible and stop reading as soon as it grows past
+        # the limit instead of buffering the whole thing in memory first
+        declared = response.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+            logger.warning(f"Welcome card template too large ({declared} bytes): {url}")
+            return None, None
+        return None, await _read_up_to_limit(response=response, url=url)
 
 
 async def _read_up_to_limit(response: httpx.Response, url: str) -> bytes | None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -14,7 +15,26 @@ import pytest
 from PIL import Image
 
 from discord_bot.verification.enums import ConfigKey, VerificationType
-from discord_bot.verification.handlers import welcome_card
+from discord_bot.verification.handlers import template_url, welcome_card
+
+PUBLIC_ADDRESS = ipaddress.ip_address("93.184.216.34")
+PRIVATE_ADDRESS = ipaddress.ip_address("10.0.0.5")
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[template_url.IPAddress]]:
+    """Resolve every host to a public address unless a test overrides it.
+
+    Returns:
+        dict[str, list[IPv4Address]]: Host -> addresses map tests may edit.
+    """
+    table: dict[str, list[template_url.IPAddress]] = {}
+
+    async def resolve(host: str) -> list[template_url.IPAddress]:
+        return table.get(host, [PUBLIC_ADDRESS])
+
+    monkeypatch.setattr(template_url, "resolve_host_addresses", resolve)
+    return table
 
 
 def _regular_request(username: str) -> MagicMock:
@@ -616,11 +636,111 @@ class TestFetchTemplate:
         assert calls == 2
 
     @pytest.mark.asyncio
+    async def test_private_host_is_refused_before_any_request(
+        self, _public_dns: dict[str, list[template_url.IPAddress]]
+    ) -> None:
+        """A hostname resolving to a private range is never requested."""
+        _public_dns["intranet.example.com"] = [PRIVATE_ADDRESS]
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, content=_make_template())
+
+        result = await welcome_card.fetch_template(
+            url="https://intranet.example.com/t.png", client=_mock_client(handler)
+        )
+
+        assert result is None
+        assert calls == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "url", ["http://example.com/t.png", "https://127.0.0.1/t.png", "https://localhost/t.png"]
+    )
+    async def test_non_public_urls_are_refused(self, url: str) -> None:
+        """Plain http, IP literals and local names are refused without a request."""
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, content=_make_template())
+
+        assert await welcome_card.fetch_template(url=url, client=_mock_client(handler)) is None
+        assert calls == 0
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_public_host_is_followed(self) -> None:
+        """A redirect to another public https host is followed once checked."""
+        payload = _make_template()
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            if request.url.host == "example.com":
+                return httpx.Response(302, headers={"location": "https://cdn.example.net/t.png"})
+            return httpx.Response(200, content=payload)
+
+        result = await welcome_card.fetch_template(
+            url="https://example.com/t.png", client=_mock_client(handler)
+        )
+
+        assert result == payload
+        assert seen == ["https://example.com/t.png", "https://cdn.example.net/t.png"]
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_private_target_is_refused(
+        self, _public_dns: dict[str, list[template_url.IPAddress]]
+    ) -> None:
+        """A public host redirecting into the private network stops the fetch."""
+        _public_dns["metadata.example.com"] = [PRIVATE_ADDRESS]
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(302, headers={"location": "https://metadata.example.com/x"})
+
+        result = await welcome_card.fetch_template(
+            url="https://example.com/t.png", client=_mock_client(handler)
+        )
+
+        assert result is None
+        assert seen == ["https://example.com/t.png"]
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_http_is_refused(self) -> None:
+        """Downgrading to plain http on redirect is refused."""
+        client = _static_client(httpx.Response(302, headers={"location": "http://example.com/t"}))
+
+        result = await welcome_card.fetch_template(url="https://example.com/t.png", client=client)
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_too_many_redirects_gives_up(self) -> None:
+        """A redirect loop stops after MAX_TEMPLATE_REDIRECTS hops."""
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(302, headers={"location": "https://example.com/again"})
+
+        result = await welcome_card.fetch_template(
+            url="https://example.com/t.png", client=_mock_client(handler)
+        )
+
+        assert result is None
+        assert calls == welcome_card.MAX_TEMPLATE_REDIRECTS + 1
+
+    @pytest.mark.asyncio
     async def test_default_client_is_shared_and_closable(self) -> None:
         """Without an explicit client, one shared client is reused until closed."""
         client = welcome_card.get_template_client()
         assert welcome_card.get_template_client() is client
-        assert client.follow_redirects is True
+        assert client.follow_redirects is False
 
         await welcome_card.close_template_client()
 
