@@ -185,7 +185,7 @@ class DatabaseService:
         return self.session_maker()
 
     @asynccontextmanager
-    async def session(self) -> AsyncGenerator[AsyncSession, None]:
+    async def session(self) -> AsyncGenerator[AsyncSession]:
         """Get a database session context manager.
 
         Yields:

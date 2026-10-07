@@ -319,7 +319,7 @@ FastAPI App
 - Runs on port 8000 (configurable)
 
 ### Docker
-- Image: Python 3.12 slim base
+- Image: Python 3.14 slim base
 - CMD: `python -m discord_bot`
 - Health check: `GET /health` (200 healthy, 503 when the bot is closed, offline too long or its self-check died)
 - Self-restart: `GatewayWatchdog` exits with code 1 after `health.gateway_timeout_minutes` offline; the restart policy relaunches the container

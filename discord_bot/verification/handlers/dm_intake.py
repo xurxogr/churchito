@@ -9,7 +9,7 @@ OCR/mod-notification flow proceed.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import is_valid_discord_cdn_url
 from discord_bot.verification.api_client import MAX_IMAGE_BYTES, call_verification_api
 from discord_bot.verification.auto_processor import is_steam_profile_required
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.enums import ConfigKey, VerificationType
 from discord_bot.verification.formatters import format_message
 from discord_bot.verification.handlers.mod_messages import update_tracker_message
@@ -33,16 +34,13 @@ from discord_bot.verification.steam_client import (
     is_valid_steam_profile_url,
 )
 
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
-
 logger = logging.getLogger(__name__)
 
 
 class IntakeContext(NamedTuple):
     """Live objects shared by every step of a DM intake."""
 
-    cog: VerificationCog
+    cog: VerificationCogHandlers
     message: discord.Message
     guild: discord.Guild | None
     guild_name: str
@@ -435,7 +433,7 @@ async def _complete_submission(
 
 
 async def handle_dm_screenshots(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     message: discord.Message,
     guild_id: int,
     request_id: int,
@@ -443,7 +441,7 @@ async def handle_dm_screenshots(
     """Process DM message with screenshots and/or a Steam profile URL.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         message (discord.Message): Received message.
         guild_id (int): Guild ID.
         request_id (int): Request ID.

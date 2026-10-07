@@ -44,7 +44,7 @@ def parse_rule(rule: dict[str, Any]) -> tuple[int, RuleType, int] | None:
         trigger = int(rule["trigger_role"])
         target = int(rule["target_role"])
         rule_type = RuleType(rule["rule_type"])
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return None
     return (trigger, rule_type, target)
 

@@ -25,7 +25,7 @@ class AsyncIteratorMock:
     def __init__(self, items: list[Any]) -> None:  # noqa: D107
         self.items = items
 
-    def __aiter__(self) -> "AsyncIteratorMock":  # noqa: D105
+    def __aiter__(self) -> AsyncIteratorMock:  # noqa: D105
         self._index = 0
         return self
 

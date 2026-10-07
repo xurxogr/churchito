@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import discord
 
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import utc_timestamp
 from discord_bot.verification.auto_processor import is_steam_profile_required
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.config import SCREENSHOT_FALLBACK_TIMEOUT_MINUTES
 from discord_bot.verification.enums import ConfigKey, VerificationType
 from discord_bot.verification.formatters import (
@@ -25,16 +26,13 @@ from discord_bot.verification.handlers.utils import calculate_expires_timestamp
 from discord_bot.verification.models import VerificationRequest
 from discord_bot.verification.service import VerificationService
 
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
-
 logger = logging.getLogger(__name__)
 
 
 class StartContext(NamedTuple):
     """Live objects shared by the steps of a verification start."""
 
-    cog: VerificationCog
+    cog: VerificationCogHandlers
     interaction: discord.Interaction
     guild: discord.Guild
     user: discord.User | discord.Member
@@ -297,7 +295,7 @@ async def _create_and_notify(ctx: StartContext, mod_channel: discord.TextChannel
 
 
 async def _handle_verification_start_locked(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     guild: discord.Guild,
     user: discord.User | discord.Member,
@@ -306,7 +304,7 @@ async def _handle_verification_start_locked(
     """Handle verification start (locked section).
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): User interaction.
         guild (discord.Guild): Guild where verification started.
         user (discord.User | discord.Member): User starting verification.
@@ -338,14 +336,14 @@ async def _handle_verification_start_locked(
 
 
 async def handle_verification_start(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     verification_type: VerificationType,
 ) -> None:
     """Handle verification start when user clicks a button.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): User interaction.
         verification_type (VerificationType): Verification type.
     """

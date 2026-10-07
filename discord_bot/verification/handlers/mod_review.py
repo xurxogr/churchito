@@ -7,7 +7,7 @@ review, and refreshes the moderation embed accordingly.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import discord
 from pydantic import BaseModel, ConfigDict
@@ -20,6 +20,7 @@ from discord_bot.verification.auto_processor import (
     is_steam_profile_required,
     process_verification,
 )
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.enums import (
     AutoProcessMode,
     ConfigKey,
@@ -57,9 +58,6 @@ from discord_bot.verification.models import (
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.views import ModReviewView
 
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
-
 logger = logging.getLogger(__name__)
 
 _NOT_AVAILABLE = "N/A"
@@ -92,7 +90,7 @@ class ReviewContext(NamedTuple):
     Discord/service objects that must be passed through untouched.
     """
 
-    cog: VerificationCog
+    cog: VerificationCogHandlers
     guild: discord.Guild
     request: VerificationRequest
     verification_service: VerificationService
@@ -541,7 +539,7 @@ async def _show_manual_review(
 
 
 async def update_mod_message_for_review(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     channel: discord.TextChannel,
     request: VerificationRequest,
     verification_service: VerificationService,
@@ -552,7 +550,7 @@ async def update_mod_message_for_review(
     """Update moderation message when screenshots are received.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         channel (discord.TextChannel): Moderation channel.
         request (VerificationRequest): Verification request.
         verification_service (VerificationService): Verification service.

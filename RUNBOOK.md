@@ -55,7 +55,7 @@ For development or single-machine deployment:
 
 ```bash
 # 1. Install dependencies
-python3.12 -m venv venv
+python3.14 -m venv venv
 source venv/bin/activate
 pip install -e .
 

@@ -43,7 +43,7 @@ def _no_sync_coalesce_delay(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_shared_http_clients() -> Generator[None, None, None]:
+def _reset_shared_http_clients() -> Generator[None]:
     """Drop module-level HTTP clients so they never leak across tests.
 
     A client (real or mocked) created under one test's event loop must not
@@ -122,7 +122,7 @@ def test_settings(
 
 
 @pytest.fixture
-async def test_engine() -> AsyncGenerator[AsyncEngine, None]:
+async def test_engine() -> AsyncGenerator[AsyncEngine]:
     """Create a test database engine with in-memory SQLite.
 
     Returns:
@@ -143,7 +143,7 @@ async def test_engine() -> AsyncGenerator[AsyncEngine, None]:
 
 
 @pytest.fixture
-async def test_session(test_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+async def test_session(test_engine: AsyncEngine) -> AsyncGenerator[AsyncSession]:
     """Create a test database session.
 
     Args:
@@ -161,7 +161,7 @@ async def test_session(test_engine: AsyncEngine) -> AsyncGenerator[AsyncSession,
 @pytest.fixture
 async def test_database(
     test_database_settings: DatabaseSettings,
-) -> AsyncGenerator[DatabaseService, None]:
+) -> AsyncGenerator[DatabaseService]:
     """Create a test database service.
 
     Args:

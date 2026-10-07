@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import has_any_role
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.enums import (
     ConfigKey,
     VerificationStatus,
@@ -29,9 +30,6 @@ from discord_bot.verification.models import VerificationRequest
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.views import RejectionReasonView
 
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
-
 logger = logging.getLogger(__name__)
 
 
@@ -44,7 +42,7 @@ class ModActionContext(NamedTuple):
 
 
 async def authorize_and_defer(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     permission_error_key: ConfigKey,
     permission_error_default: str,
@@ -58,7 +56,7 @@ async def authorize_and_defer(
     "interaction failed" instead of the "already processed" notice.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         permission_error_key (ConfigKey): Permission error message key.
         permission_error_default (str): Default message if not configured.
@@ -92,7 +90,7 @@ async def authorize_and_defer(
 
 
 async def validate_mod_action(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     public_id: str,
     session: AsyncSession,
@@ -106,7 +104,7 @@ async def validate_mod_action(
     - Verify it exists and is pending review
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         public_id (str): Public request ID (NanoID).
         session (AsyncSession): Database session.
@@ -416,14 +414,14 @@ async def _publish_decision(
 
 
 async def handle_accept(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     public_id: str,
 ) -> None:
     """Handle verification approval.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         public_id (str): Public request ID (NanoID).
     """
@@ -561,14 +559,14 @@ def build_rejection_view(public_id: str, config: dict[str, Any]) -> RejectionRea
 
 
 async def show_rejection_select(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     public_id: str,
 ) -> None:
     """Show rejection reason selector.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         public_id (str): Public request ID (NanoID).
     """
@@ -606,7 +604,7 @@ async def show_rejection_select(
 
 
 async def handle_reject(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     public_id: str,
     reason: str,
@@ -614,7 +612,7 @@ async def handle_reject(
     """Handle verification rejection.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         public_id (str): Public request ID (NanoID).
         reason (str): Rejection reason.
@@ -761,7 +759,7 @@ async def _revert_for_review(
 
 
 async def handle_review(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     interaction: discord.Interaction,
     public_id: str,
 ) -> None:
@@ -771,7 +769,7 @@ async def handle_review(
     auto-rejected, putting it back in pending state.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         interaction (discord.Interaction): Moderator interaction.
         public_id (str): Public request ID (NanoID).
     """

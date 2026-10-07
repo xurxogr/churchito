@@ -98,7 +98,7 @@ class WebSettings(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def validate_secret_key_required(self) -> "WebSettings":
+    def validate_secret_key_required(self) -> WebSettings:
         """Require secret_key for a production (https_only) dashboard.
 
         Without a persistent key each process signs sessions and CSRF cookies with a

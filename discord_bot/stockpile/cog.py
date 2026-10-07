@@ -1010,7 +1010,7 @@ class StockpileCog(commands.Cog):
         if role1_id:
             try:
                 exclude.add(int(role1_id))
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
 
         roles = await self._get_allowed_roles(interaction.guild, exclude)
@@ -1047,7 +1047,7 @@ class StockpileCog(commands.Cog):
             if role_id:
                 try:
                     exclude.add(int(role_id))
-                except (ValueError, TypeError):
+                except ValueError, TypeError:
                     pass
 
         roles = await self._get_allowed_roles(interaction.guild, exclude)
@@ -1333,7 +1333,7 @@ class StockpileCog(commands.Cog):
                         ephemeral=True,
                     )
                     return
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 await interaction.response.send_message(
                     "Invalid role selection.",
                     ephemeral=True,

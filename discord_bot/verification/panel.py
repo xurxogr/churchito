@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import discord
 
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import delete_message
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.config import COG_NAME
 from discord_bot.verification.enums import ConfigKey
 from discord_bot.verification.formatters import create_panel_embed, format_message
 from discord_bot.verification.views import VerificationPanelView
-
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +57,14 @@ def get_mod_channel(
 
 
 async def check_verification_message(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     guild: discord.Guild,
     recreate: bool = False,
 ) -> None:
     """Verify and restore verification panel for a guild.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         guild (discord.Guild): Guild to verify.
         recreate (bool): If True, deletes existing panel and recreates it
             (used when panel configuration changes).
@@ -198,7 +196,7 @@ async def check_verification_message(
 
 
 async def create_verification_message(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     guild: discord.Guild,
     channel: discord.TextChannel,
     config: dict[str, Any],
@@ -208,7 +206,7 @@ async def create_verification_message(
     """Create verification panel in a channel.
 
     Args:
-        cog (VerificationCog): Cog instance.
+        cog (VerificationCogHandlers): Cog instance.
         guild (discord.Guild): Panel guild.
         channel (discord.TextChannel): Channel where to create.
         config (dict[str, Any]): Cog configuration.

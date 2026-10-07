@@ -103,7 +103,7 @@ def find_matching_value(
                 if role_id_int in member_role_set:
                     value = role_config.get(value_key, "")
                     return str(value) if value else ""
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 continue
     return None
 

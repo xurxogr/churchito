@@ -6,7 +6,7 @@ Thank you for your interest in contributing! This guide explains how to set up y
 
 ## Prerequisites
 
-- **Python:** 3.12 or higher
+- **Python:** 3.14 (the only supported version; `.python-version` pins it for uv/pyenv)
 - **Git:** For version control
 - **Virtual Environment:** Python's built-in `venv` module
 
@@ -20,7 +20,7 @@ git clone https://github.com/xurxogr/discord-bot.git
 cd discord-bot
 
 # Create virtual environment
-python3.12 -m venv venv
+python3.14 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
 # Install in editable mode with dev dependencies
@@ -516,14 +516,17 @@ Common fixes:
 def get_user(user_id: int) -> discord.User:
     ...
 
-# Use TYPE_CHECKING for forward references
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from discord_bot.verification.service import VerificationService
+# Never hide an import behind `if TYPE_CHECKING:`. It only "fixes" a circular
+# import, and a circular import means the dependency is wrong. Either pass the
+# module the plain values it needs, or type against a Protocol that lists the
+# members it actually reads and let mypy check the implementer structurally.
+from typing import Protocol
 
-# Import from typing for 3.12+
-from typing import Optional
-config: Optional[dict] = None
+class HasSettings(Protocol):
+    settings: AppSettings
+
+# Union syntax, not Optional
+config: dict | None = None
 ```
 
 ## Getting Help

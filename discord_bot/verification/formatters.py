@@ -298,7 +298,7 @@ def create_mod_embeds(
             try:
                 section = EmbedSection(**section_data)
                 all_sections.append(section)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
 
         # Update the context with additional sections data

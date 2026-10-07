@@ -1,6 +1,6 @@
 # Discord Bot
 
-![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)
+![Python 3.14](https://img.shields.io/badge/python-3.14-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 Discord bot with user verification system, role management, stockpile tracking, and web administration panel.
@@ -25,7 +25,7 @@ Discord bot with user verification system, role management, stockpile tracking, 
 # Clone and install
 git clone <repo>
 cd discord-bot
-python3.12 -m venv venv && source venv/bin/activate
+python3.14 -m venv venv && source venv/bin/activate
 pip install -e ".[dev]"
 
 # Configure (option 1: environment variables)

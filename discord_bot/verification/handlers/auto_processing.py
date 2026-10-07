@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import discord
 
 from discord_bot.common.utils import utc_timestamp
+from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.enums import ConfigKey, VerificationType
 from discord_bot.verification.formatters import (
     create_mod_embeds,
@@ -17,9 +18,6 @@ from discord_bot.verification.formatters import (
 from discord_bot.verification.models import VerificationRequest
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.views import AutoRejectReviewView
-
-if TYPE_CHECKING:
-    from discord_bot.verification.cog import VerificationCog
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +96,7 @@ async def _edit_mod_message(
 
 
 async def handle_auto_approval(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     guild: discord.Guild,
     request: VerificationRequest,
     verification_service: VerificationService,
@@ -113,7 +111,7 @@ async def handle_auto_approval(
     """Handle automatic approval of verification.
 
     Args:
-        cog (VerificationCog): Verification cog instance.
+        cog (VerificationCogHandlers): Verification cog instance.
         guild (discord.Guild): Discord guild.
         request (VerificationRequest): Verification request.
         verification_service (VerificationService): Verification service.
@@ -237,7 +235,7 @@ async def handle_auto_approval(
 
 
 async def handle_auto_rejection(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     guild: discord.Guild,
     request: VerificationRequest,
     verification_service: VerificationService,
@@ -253,7 +251,7 @@ async def handle_auto_rejection(
     """Handle automatic rejection of verification.
 
     Args:
-        cog (VerificationCog): Verification cog instance.
+        cog (VerificationCogHandlers): Verification cog instance.
         guild (discord.Guild): Discord guild.
         request (VerificationRequest): Verification request.
         verification_service (VerificationService): Verification service.
@@ -352,7 +350,7 @@ async def handle_auto_rejection(
 
 
 async def process_auto_verification(
-    cog: VerificationCog,
+    cog: VerificationCogHandlers,
     guild: discord.Guild,
     request: VerificationRequest,
     verification_service: VerificationService,
@@ -371,7 +369,7 @@ async def process_auto_verification(
     """Process auto-approval or auto-rejection based on rules.
 
     Args:
-        cog (VerificationCog): Verification cog instance.
+        cog (VerificationCogHandlers): Verification cog instance.
         guild (discord.Guild): Discord guild.
         request (VerificationRequest): Verification request.
         verification_service (VerificationService): Verification service.

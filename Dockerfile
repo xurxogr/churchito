@@ -1,11 +1,10 @@
 # syntax=docker/dockerfile:1
 
-# Multi-stage build for smaller final image
-# Build with: docker build --build-arg PYTHON_VERSION=3.13 .
-ARG PYTHON_VERSION=3.13
+# Multi-stage build for smaller final image.
+# Python 3.14 is the only supported runtime (see requires-python in pyproject.toml)
 
 # Build stage
-FROM python:${PYTHON_VERSION}-slim AS builder
+FROM python:3.14-slim AS builder
 
 WORKDIR /app
 
@@ -37,8 +36,7 @@ RUN pip install --no-cache-dir . && \
     find /opt/venv -name "*.so" -exec strip --strip-debug {} \; 2>/dev/null || true
 
 # Runtime stage
-ARG PYTHON_VERSION=3.13
-FROM python:${PYTHON_VERSION}-slim AS runtime
+FROM python:3.14-slim AS runtime
 
 # Build-time git information (passed during docker build)
 ARG GIT_COMMIT_HASH=unknown
@@ -86,7 +84,7 @@ EXPOSE 8000
 
 # Health check for web dashboard
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD python -c "import httpx; httpx.get('http://localhost:8000/health')" || exit 1
+    CMD python -c "import httpx; httpx.get('http://localhost:8000/health').raise_for_status()" || exit 1
 
 # Run the bot
 CMD ["python", "-m", "discord_bot"]

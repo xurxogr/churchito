@@ -25,7 +25,7 @@ class NotAuthenticatedException(Exception):
     pass
 
 
-async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession]:
     """Get a database session.
 
     Args:

@@ -20,7 +20,7 @@ from discord_bot.common.services import DatabaseService
 @pytest.fixture
 async def test_bot(
     test_settings: AppSettings, test_database: DatabaseService
-) -> AsyncGenerator[DiscordBot, None]:
+) -> AsyncGenerator[DiscordBot]:
     """Fixture to create a test bot instance.
 
     Args:

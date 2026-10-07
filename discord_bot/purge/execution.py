@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import MutableSequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import discord
 
 from discord_bot.common.utils import delete_message
+from discord_bot.purge.cog_protocol import PurgeCogHandlers
 from discord_bot.purge.enums import ConfigKey, PurgeStatus, PurgeType
 from discord_bot.purge.models import PurgeRecord
 from discord_bot.purge.phases import (
@@ -26,17 +27,14 @@ from discord_bot.purge.plan import PurgePlan, PurgeStats, build_finish_message
 from discord_bot.purge.results import PurgeResultBuffer, UserResultSink
 from discord_bot.purge.service import PurgeService
 
-if TYPE_CHECKING:
-    from discord_bot.purge.cog import PurgeCog
-
 logger = logging.getLogger(__name__)
 
 
-async def _load_authorized_record(cog: PurgeCog, purge_id: int) -> PurgeRecord | None:
+async def _load_authorized_record(cog: PurgeCogHandlers, purge_id: int) -> PurgeRecord | None:
     """Load a purge record in a short session, only if it is authorized.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         purge_id (int): Purge ID.
 
     Returns:
@@ -50,12 +48,12 @@ async def _load_authorized_record(cog: PurgeCog, purge_id: int) -> PurgeRecord |
 
 
 async def _finalize_purge_record(
-    cog: PurgeCog, purge_id: int, execution_result: dict[str, Any]
+    cog: PurgeCogHandlers, purge_id: int, execution_result: dict[str, Any]
 ) -> PurgeRecord | None:
     """Mark the purge as executed and commit, in its own short session.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         purge_id (int): Purge ID.
         execution_result (dict[str, Any]): Summary counters to store.
 
@@ -73,7 +71,7 @@ async def _finalize_purge_record(
 
 
 async def _log_start(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -84,7 +82,7 @@ async def _log_start(
     """Append the simulation/start lines and send the start log.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -108,7 +106,7 @@ async def _log_start(
 
 
 async def _run_cleaning_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -120,7 +118,7 @@ async def _run_cleaning_phase(
     """Phase 1: clean non-confirmed users (global or war-end variant).
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -164,7 +162,7 @@ async def _run_cleaning_phase(
 
 
 async def _run_promotion_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -177,7 +175,7 @@ async def _run_promotion_phase(
     """Phase 2: apply promotions (war-end purges only).
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -237,7 +235,7 @@ async def _remove_reaction_role(guild: discord.Guild, plan: PurgePlan) -> None:
 
 
 async def _run_phases(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -249,7 +247,7 @@ async def _run_phases(
     """Run cleaning, promotions, global removal and reaction-role cleanup in order.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -303,7 +301,7 @@ async def _run_phases(
 
 
 async def _publish_outcome(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -316,7 +314,7 @@ async def _publish_outcome(
     """Update Discord after the record is finalized: messages, retention and logs.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Finalized purge record.
         config (dict[str, Any]): Cog configuration.
@@ -355,7 +353,7 @@ async def _publish_outcome(
 
 
 async def execute_purge(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild_id: int,
     purge_id: int,
 ) -> None:
@@ -366,7 +364,7 @@ async def execute_purge(
     long, rate-limited Discord role edits run.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild_id (int): Guild ID.
         purge_id (int): Purge ID.
     """

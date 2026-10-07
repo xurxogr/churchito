@@ -4,7 +4,6 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.13}
         # Git info args - set these before building or use docker-build.sh
         GIT_COMMIT_HASH: ${GIT_COMMIT_HASH:-unknown}
         GIT_COMMIT_SHORT_HASH: ${GIT_COMMIT_SHORT_HASH:-unknown}

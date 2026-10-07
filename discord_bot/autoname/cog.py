@@ -165,7 +165,7 @@ class AutonameCog(commands.Cog):
                     if int(role_id) in member_role_ids_set:
                         has_required_role = True
                         break
-                except (ValueError, TypeError):
+                except ValueError, TypeError:
                     continue
             if not has_required_role:
                 return False

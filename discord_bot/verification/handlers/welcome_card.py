@@ -13,7 +13,7 @@ import io
 import logging
 import re
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import discord
 import httpx
@@ -23,9 +23,7 @@ from discord_bot.common.utils.shared_http_client import SharedAsyncClient
 from discord_bot.common.utils.ttl_cache import TTLCache
 from discord_bot.verification.enums import ConfigKey
 from discord_bot.verification.formatters import format_message
-
-if TYPE_CHECKING:
-    from discord_bot.verification.models import VerificationRequest
+from discord_bot.verification.models import VerificationRequest
 
 logger = logging.getLogger(__name__)
 

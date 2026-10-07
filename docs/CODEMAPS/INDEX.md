@@ -4,7 +4,7 @@
 
 **Last Updated:** 2026-05-17
 **Version:** 1.2.1
-**Language:** Python 3.12+
+**Language:** Python 3.14
 **Framework:** discord.py 2.x + FastAPI + SQLAlchemy 2.0
 
 ## Overview

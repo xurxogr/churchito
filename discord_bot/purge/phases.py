@@ -10,17 +10,15 @@ from __future__ import annotations
 import logging
 from collections import deque
 from collections.abc import MutableSequence
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import discord
 
+from discord_bot.purge.cog_protocol import PurgeCogHandlers
 from discord_bot.purge.enums import ConfigKey
 from discord_bot.purge.formatters import format_message
 from discord_bot.purge.models import PurgeRecord
 from discord_bot.purge.results import UserResultSink
-
-if TYPE_CHECKING:
-    from discord_bot.purge.cog import PurgeCog
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +39,7 @@ def make_execution_log() -> deque[str]:
 class PhaseContext(NamedTuple):
     """Live objects shared by every step of a phase."""
 
-    cog: PurgeCog
+    cog: PurgeCogHandlers
     guild: discord.Guild
     record: PurgeRecord
     config: dict[str, Any]
@@ -279,7 +277,7 @@ async def _clean_member(
 
 
 async def execute_cleaning_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -295,7 +293,7 @@ async def execute_cleaning_phase(
     """Execute cleaning phase for non-confirmed users.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -351,7 +349,7 @@ async def execute_cleaning_phase(
 
 
 async def execute_global_cleaning_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -369,7 +367,7 @@ async def execute_global_cleaning_phase(
     Affects ALL members except bots, confirmed users and those with excluded roles.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -652,7 +650,7 @@ async def _apply_default_promotion(
 
 
 async def execute_promotion_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -669,7 +667,7 @@ async def execute_promotion_phase(
     """Execute promotions phase.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.
@@ -752,7 +750,7 @@ async def _remove_global_roles(
 
 
 async def execute_global_removal_phase(
-    cog: PurgeCog,
+    cog: PurgeCogHandlers,
     guild: discord.Guild,
     record: PurgeRecord,
     config: dict[str, Any],
@@ -766,7 +764,7 @@ async def execute_global_removal_phase(
     regardless of whether they reacted or are in affected roles.
 
     Args:
-        cog (PurgeCog): Cog instance.
+        cog (PurgeCogHandlers): Cog instance.
         guild (discord.Guild): Discord guild.
         record (PurgeRecord): Purge record.
         config (dict[str, Any]): Cog configuration.

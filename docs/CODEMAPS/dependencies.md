@@ -314,7 +314,7 @@ Example:
 
 ### Docker
 
-**Image:** Python 3.12 slim base
+**Image:** Python 3.14 slim base
 **Dockerfile:** `/home/xurxogr/code/discord/Dockerfile`
 
 **Entrypoint:**
