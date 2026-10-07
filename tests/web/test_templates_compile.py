@@ -63,3 +63,17 @@ def test_escape_helper_is_shipped_and_loaded() -> None:
     assert helper.is_file()
     assert "window.escapeHtml = escapeHtml" in helper.read_text(encoding="utf-8")
     assert "/static/js/escape.js" in base
+
+
+def test_htmx_is_vendored_not_loaded_from_a_cdn() -> None:
+    """The CSP only trusts 'self', so htmx must ship with the app, never from a CDN."""
+    htmx = STATIC_DIR / "js" / "htmx.min.js"
+    base = (TEMPLATES_DIR / "base.html").read_text(encoding="utf-8")
+
+    assert htmx.is_file()
+    assert 'version:"1.9.10"' in htmx.read_text(encoding="utf-8")
+    assert "/static/js/htmx.min.js" in base
+    for template in TEMPLATES_DIR.rglob("*.html"):
+        text = template.read_text(encoding="utf-8")
+        assert "unpkg.com" not in text, template.name
+        assert '<script src="http' not in text, template.name

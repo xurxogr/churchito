@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <title>{% block title %}{{ _('ui.nav.dashboard', lang) }}{% endblock %} - Discord Bot</title>
-    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="{{ root_path }}/static/js/htmx.min.js"></script>
     <script src="{{ root_path }}/static/js/escape.js"></script>
     <link rel="stylesheet" href="{{ root_path }}/static/css/style.css">
     {% block head %}{% endblock %}

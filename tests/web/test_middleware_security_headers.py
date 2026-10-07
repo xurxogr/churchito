@@ -98,3 +98,11 @@ class TestSecurityHeadersMiddleware:
         response = app_with_security_headers.get("/")
         csp = response.headers.get("Content-Security-Policy", "")
         assert "'unsafe-eval'" not in csp
+
+    def test_csp_allows_no_third_party_scripts(self, app_with_security_headers: TestClient) -> None:
+        """Htmx is vendored, so script-src must not trust any external origin."""
+        response = app_with_security_headers.get("/")
+        csp = response.headers.get("Content-Security-Policy", "")
+        script_src = next(d for d in csp.split(";") if d.strip().startswith("script-src"))
+        assert "http" not in script_src
+        assert "unpkg" not in csp
