@@ -177,12 +177,10 @@ class DerivedRolesCog(commands.Cog):
                 return False
 
             try:
-                # Remove first: removal wins semantics, and faction switches
-                # should drop the old roles before granting new ones
-                if remove_roles:
-                    await member.remove_roles(*remove_roles, reason=ROLE_CHANGE_REASON)
-                if add_roles:
-                    await member.add_roles(*add_roles, reason=ROLE_CHANGE_REASON)
+                await member.edit(
+                    roles=self._merge_roles(member=member, add=add_roles, remove=remove_roles),
+                    reason=ROLE_CHANGE_REASON,
+                )
             except discord.Forbidden:
                 await self._notify_error(guild=guild, config=config, member=member)
                 return False
@@ -209,6 +207,31 @@ class DerivedRolesCog(commands.Cog):
                 trigger_lost=trigger_lost or [],
             )
             return True
+
+    @staticmethod
+    def _merge_roles(
+        member: discord.Member, add: list[discord.Role], remove: list[discord.Role]
+    ) -> list[discord.Role]:
+        """Build the member's full role list after applying the changes.
+
+        A single ``member.edit(roles=...)`` replaces the whole list in one
+        request, instead of one request per role with add_roles/remove_roles.
+        ``@everyone`` is implicit on every member and must not be sent.
+
+        Args:
+            member (discord.Member): Member whose roles are being changed
+            add (list[discord.Role]): Roles to grant
+            remove (list[discord.Role]): Roles to revoke
+
+        Returns:
+            list[discord.Role]: The new role list, without ``@everyone``
+        """
+        removed_ids = {role.id for role in remove}
+        kept = [
+            role for role in member.roles if not role.is_default() and role.id not in removed_ids
+        ]
+        kept_ids = {role.id for role in kept}
+        return kept + [role for role in add if role.id not in kept_ids]
 
     def _resolve_roles(self, guild: discord.Guild, role_ids: set[int]) -> list[discord.Role]:
         """Resolve role IDs to role objects, logging missing ones.

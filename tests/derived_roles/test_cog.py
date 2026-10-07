@@ -66,6 +66,7 @@ def make_role(role_id: int, name: str) -> MagicMock:
     role.id = role_id
     role.name = name
     role.mention = f"<@&{role_id}>"
+    role.is_default = MagicMock(return_value=False)
     return role
 
 
@@ -95,9 +96,14 @@ def make_member(guild: MagicMock, role_ids: list[int], member_id: int = 555) -> 
     member.mention = f"<@{member_id}>"
     member.guild = guild
     member.roles = [guild.get_role(rid) for rid in role_ids]
-    member.add_roles = AsyncMock()
-    member.remove_roles = AsyncMock()
+    member.edit = AsyncMock()
     return member
+
+
+def edited_role_ids(member: MagicMock) -> list[int]:
+    """Return the role IDs passed to the single member.edit call."""
+    member.edit.assert_called_once()
+    return [role.id for role in member.edit.call_args.kwargs["roles"]]
 
 
 IMPLIES_RULE = {"trigger_role": COLLIE, "rule_type": "implies", "target_role": LOGI_COLLIE}
@@ -116,7 +122,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(member, member)
 
-        member.add_roles.assert_not_called()
+        member.edit.assert_not_called()
 
     async def test_ignores_bots(
         self,
@@ -134,7 +140,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.add_roles.assert_not_called()
+        after.edit.assert_not_called()
 
     async def test_ignores_disabled_cog(
         self,
@@ -150,7 +156,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.add_roles.assert_not_called()
+        after.edit.assert_not_called()
 
     async def test_implies_adds_derived_role(
         self,
@@ -167,10 +173,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.add_roles.assert_called_once()
-        added = after.add_roles.call_args.args
-        assert [r.id for r in added] == [LOGI_COLLIE]
-        after.remove_roles.assert_not_called()
+        assert edited_role_ids(after) == [COLLIE, LOGI_COLLIE]
 
     async def test_requires_removes_orphan_role(
         self,
@@ -187,10 +190,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.remove_roles.assert_called_once()
-        removed = after.remove_roles.call_args.args
-        assert [r.id for r in removed] == [LOGI_COLLIE]
-        after.add_roles.assert_not_called()
+        assert edited_role_ids(after) == []
 
     async def test_incompatible_removes_conflicting_role(
         self,
@@ -207,9 +207,7 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.remove_roles.assert_called_once()
-        removed = after.remove_roles.call_args.args
-        assert [r.id for r in removed] == [COLLIE]
+        assert edited_role_ids(after) == [WARDEN]
 
     async def test_noop_when_invariants_satisfied(
         self,
@@ -226,8 +224,27 @@ class TestOnMemberUpdate:
 
         await derived_roles_cog.on_member_update(before, after)
 
-        after.add_roles.assert_not_called()
-        after.remove_roles.assert_not_called()
+        after.edit.assert_not_called()
+
+    async def test_everyone_role_is_not_sent(
+        self,
+        derived_roles_cog: DerivedRolesCog,
+        mock_guild: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """The implicit @everyone role is left out of the replacement list."""
+        await enable_cog_for_guild(test_database, GUILD_ID)
+        await set_rules(test_database, GUILD_ID, [IMPLIES_RULE])
+
+        everyone = make_role(GUILD_ID, "@everyone")
+        everyone.is_default = MagicMock(return_value=True)
+        before = make_member(mock_guild, [])
+        after = make_member(mock_guild, [COLLIE])
+        after.roles = [everyone, *after.roles]
+
+        await derived_roles_cog.on_member_update(before, after)
+
+        assert edited_role_ids(after) == [COLLIE, LOGI_COLLIE]
 
 
 class TestErrorState:
@@ -260,7 +277,7 @@ class TestErrorState:
 
         config = await derived_roles_cog._get_config(GUILD_ID)
         member = make_member(mock_guild, [COLLIE])
-        member.add_roles = AsyncMock(side_effect=discord.Forbidden(MagicMock(), "no perms"))
+        member.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(), "no perms"))
 
         assert not await derived_roles_cog._apply_rules(member=member, config=config)
         assert not await derived_roles_cog._apply_rules(member=member, config=config)
@@ -515,9 +532,9 @@ class TestReconciliation:
         config = await derived_roles_cog._get_config(GUILD_ID)
         await derived_roles_cog._sync_guild(guild=mock_guild, config=config)
 
-        needs_fix.add_roles.assert_called_once()
-        already_ok.add_roles.assert_not_called()
-        bot_member.add_roles.assert_not_called()
+        needs_fix.edit.assert_called_once()
+        already_ok.edit.assert_not_called()
+        bot_member.edit.assert_not_called()
 
     async def test_background_sync_skips_disabled_cog(
         self,
@@ -537,7 +554,7 @@ class TestReconciliation:
 
         await derived_roles_cog._load_and_sync_guild(mock_guild)
 
-        member.add_roles.assert_not_called()
+        member.edit.assert_not_called()
 
     async def test_sync_respects_empty_rules(
         self,
@@ -554,7 +571,7 @@ class TestReconciliation:
         config = await derived_roles_cog._get_config(GUILD_ID)
         await derived_roles_cog._sync_guild(guild=mock_guild, config=config)
 
-        member.add_roles.assert_not_called()
+        member.edit.assert_not_called()
 
 
 class TestConfigValidation:
@@ -832,8 +849,8 @@ class TestConfigCaching:
             await derived_roles_cog.on_member_update(before, second)
 
         assert session_spy.call_count == 1
-        first.add_roles.assert_called_once()
-        second.add_roles.assert_called_once()
+        first.edit.assert_called_once()
+        second.edit.assert_called_once()
 
     async def test_on_config_changed_invalidates_cache(
         self,
