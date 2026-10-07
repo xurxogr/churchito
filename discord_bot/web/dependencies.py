@@ -156,16 +156,14 @@ async def require_guild_access(
     if discord_guild.owner_id == user_id:
         return user
 
-    # Get database info
+    # Read everything the remaining checks need in one short session, so the
+    # Discord member fetch below never runs with a database connection held
     db_service = request.app.state.db_service
     async with db_service.session() as session:
-        # 4. Check if user is the one who invited the bot
-        result = await session.execute(select(GuildModel).where(GuildModel.id == guild_id))
-        db_guild = result.scalar_one_or_none()
-        if db_guild and db_guild.invited_by_id == user_id:
-            return user
-
-        # 5. Check if user has one of the configured admin roles
+        result = await session.execute(
+            select(GuildModel.invited_by_id).where(GuildModel.id == guild_id)
+        )
+        invited_by_id = result.scalar_one_or_none()
         result = await session.execute(
             select(GuildConfig.value).where(
                 GuildConfig.guild_id == guild_id,
@@ -175,20 +173,25 @@ async def require_guild_access(
         )
         admin_roles_config = result.scalar_one_or_none()
 
-        if admin_roles_config:
-            admin_role_ids = set(admin_roles_config)
-            # The member cache is authoritative once the guild has been chunked
-            # (members intent); only fall back to the API while it is incomplete
-            member = discord_guild.get_member(user_id)
-            if member is None and not discord_guild.chunked:
-                try:
-                    member = await discord_guild.fetch_member(user_id)
-                except discord.HTTPException:
-                    member = None
-            if member:
-                user_role_ids = {role.id for role in member.roles}
-                if user_role_ids & admin_role_ids:
-                    return user
+    # 4. Check if user is the one who invited the bot
+    if invited_by_id == user_id:
+        return user
+
+    # 5. Check if user has one of the configured admin roles
+    if admin_roles_config:
+        admin_role_ids = set(admin_roles_config)
+        # The member cache is authoritative once the guild has been chunked
+        # (members intent); only fall back to the API while it is incomplete
+        member = discord_guild.get_member(user_id)
+        if member is None and not discord_guild.chunked:
+            try:
+                member = await discord_guild.fetch_member(user_id)
+            except discord.HTTPException:
+                member = None
+        if member:
+            user_role_ids = {role.id for role in member.roles}
+            if user_role_ids & admin_role_ids:
+                return user
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

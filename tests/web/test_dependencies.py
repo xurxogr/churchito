@@ -70,13 +70,15 @@ class TestRequireAuth:
 class TestRequireGuildAccess:
     """Tests for require_guild_access."""
 
-    def _setup_db_mock(self, simple_app: FastAPI, guild: Any = None, config: Any = None) -> None:
+    def _setup_db_mock(
+        self, simple_app: FastAPI, invited_by_id: int | None = None, config: Any = None
+    ) -> None:
         """Configure database mock for tests."""
         mock_session = AsyncMock()
 
-        # Mock for Guild query
+        # Mock for the Guild.invited_by_id query
         guild_result = MagicMock()
-        guild_result.scalar_one_or_none.return_value = guild
+        guild_result.scalar_one_or_none.return_value = invited_by_id
 
         # Mock for GuildConfig query
         config_result = MagicMock()
@@ -113,10 +115,8 @@ class TestRequireGuildAccess:
         mock_discord_guild.owner_id = 0  # User is not guild owner
         simple_app.state.bot.get_guild.return_value = mock_discord_guild
 
-        # Mock DB guild with invited_by_id matching the user
-        mock_db_guild = MagicMock()
-        mock_db_guild.invited_by_id = 123456789012345678  # Same as test_user id
-        self._setup_db_mock(simple_app, guild=mock_db_guild)
+        # The stored inviter matches the test_user id
+        self._setup_db_mock(simple_app, invited_by_id=123456789012345678)
 
         result = await require_guild_access(request, 111222333, test_user)
         assert result == test_user
@@ -146,7 +146,7 @@ class TestRequireGuildAccess:
         simple_app.state.settings.web.owner_ids = []
 
         # Mock guild and admin_roles config
-        self._setup_db_mock(simple_app, guild=None, config=[999888777])
+        self._setup_db_mock(simple_app, invited_by_id=None, config=[999888777])
 
         # Mock bot to return member with matching role
         mock_member = MagicMock()
@@ -170,7 +170,7 @@ class TestRequireGuildAccess:
         request = MagicMock()
         request.app = simple_app
         simple_app.state.settings.web.owner_ids = []
-        self._setup_db_mock(simple_app, guild=None, config=[999888777])
+        self._setup_db_mock(simple_app, invited_by_id=None, config=[999888777])
 
         mock_guild = MagicMock()
         mock_guild.owner_id = 0
@@ -192,7 +192,7 @@ class TestRequireGuildAccess:
         request = MagicMock()
         request.app = simple_app
         simple_app.state.settings.web.owner_ids = []
-        self._setup_db_mock(simple_app, guild=None, config=[999888777])
+        self._setup_db_mock(simple_app, invited_by_id=None, config=[999888777])
 
         mock_role = MagicMock()
         mock_role.id = 999888777
@@ -220,7 +220,7 @@ class TestRequireGuildAccess:
         simple_app.state.settings.web.owner_ids = []
 
         # Mock empty database results
-        self._setup_db_mock(simple_app, guild=None, config=None)
+        self._setup_db_mock(simple_app, invited_by_id=None, config=None)
         simple_app.state.bot.get_guild.return_value = None
 
         # User does not have permissions for guild 444555666

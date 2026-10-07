@@ -608,73 +608,68 @@ class StockpileCog(commands.Cog):
     async def _replace_pinned_message(self, guild: discord.Guild) -> None:
         """Post a fresh pinned message and delete the stored one.
 
+        The database is only touched in two short sessions, before and after
+        the Discord calls, so a slow send never holds a connection.
+
         Args:
             guild (discord.Guild): Guild to update pinned message for
         """
         async with self.bot.database.session() as session:
             config_service = ConfigService(session=session)
             config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
-
-            # Check if enabled (both templates configured)
-            header_template = config.get(ConfigKey.PINNED_HEADER_TEXT)
-            item_template = config.get(ConfigKey.PINNED_ITEM_TEXT)
-            if not header_template or not item_template:
-                return
-
-            channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
-            if not channel_id:
-                return
-
-            channel = guild.get_channel(channel_id)
-            if not channel or not isinstance(channel, discord.TextChannel):
-                return
-
-            old_message_id = config.get(ConfigKey.PINNED_MESSAGE_ID)
-            old_channel_id = config.get(ConfigKey.PINNED_CHANNEL_ID)
-
-            # Get all stockpiles (no role filtering)
             service = StockpileService(session=session)
-            stockpiles = await service.get_all_for_guild(guild.id)
+            stockpiles = list(await service.get_all_for_guild(guild.id))
 
-            # Format message as embed
-            embed = format_stockpile_list(
-                list(stockpiles),
-                header_template,
-                item_template,
-                guild,
-                get_hex_display_name,
-            )
+        # Check if enabled (both templates configured)
+        header_template = config.get(ConfigKey.PINNED_HEADER_TEXT)
+        item_template = config.get(ConfigKey.PINNED_ITEM_TEXT)
+        if not header_template or not item_template:
+            return
 
-            # Handle empty case
-            if embed is None:
-                empty_text = config.get(ConfigKey.SHOW_EMPTY_TEXT) or "No stockpiles"
-                embed = discord.Embed(description=empty_text)
+        channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
+        if not channel_id:
+            return
 
-            # Send the new message BEFORE deleting the old one, so a failed
-            # send keeps the previous board visible instead of erasing it
-            try:
-                new_message = await channel.send(embed=embed)
-            except discord.Forbidden:
-                logger.warning(f"[{guild.name}] Cannot send pinned message: no permission")
-                return
-            except Exception as e:
-                logger.error(f"[{guild.name}] Error sending pinned message: {e}")
-                return
+        channel = guild.get_channel(channel_id)
+        if not channel or not isinstance(channel, discord.TextChannel):
+            return
 
-            # Delete the replaced message (if any)
-            if old_message_id and old_channel_id:
-                await delete_message(guild, old_channel_id, old_message_id)
+        old_message_id = config.get(ConfigKey.PINNED_MESSAGE_ID)
+        old_channel_id = config.get(ConfigKey.PINNED_CHANNEL_ID)
 
-            # Save message ID
-            await config_service.set_value(
-                guild.id, COG_NAME, ConfigKey.PINNED_MESSAGE_ID, new_message.id
-            )
-            await config_service.set_value(
-                guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, channel.id
-            )
-            await session.commit()
-            self._config_cache.invalidate(guild.id)
-            logger.info(f"[{guild.name}] Pinned message updated in #{channel.name}")
+        # Format message as embed (no role filtering)
+        embed = format_stockpile_list(
+            stockpiles,
+            header_template,
+            item_template,
+            guild,
+            get_hex_display_name,
+        )
+
+        # Handle empty case
+        if embed is None:
+            empty_text = config.get(ConfigKey.SHOW_EMPTY_TEXT) or "No stockpiles"
+            embed = discord.Embed(description=empty_text)
+
+        # Send the new message BEFORE deleting the old one, so a failed
+        # send keeps the previous board visible instead of erasing it
+        try:
+            new_message = await channel.send(embed=embed)
+        except discord.Forbidden:
+            logger.warning(f"[{guild.name}] Cannot send pinned message: no permission")
+            return
+        except Exception as e:
+            logger.error(f"[{guild.name}] Error sending pinned message: {e}")
+            return
+
+        # Delete the replaced message (if any)
+        if old_message_id and old_channel_id:
+            await delete_message(guild, old_channel_id, old_message_id)
+
+        await self._store_pinned_location(
+            guild=guild, message_id=new_message.id, channel_id=channel.id
+        )
+        logger.info(f"[{guild.name}] Pinned message updated in #{channel.name}")
 
     async def _delete_pinned_message(self, guild: discord.Guild) -> None:
         """Delete the pinned message for a guild.
@@ -682,9 +677,10 @@ class StockpileCog(commands.Cog):
         Args:
             guild (discord.Guild): Guild to delete pinned message for
         """
-        async with self._pinned_locks.acquire(guild.id), self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
+        async with self._pinned_locks.acquire(guild.id):
+            async with self.bot.database.session() as session:
+                config_service = ConfigService(session=session)
+                config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
 
             old_message_id = config.get(ConfigKey.PINNED_MESSAGE_ID)
             old_channel_id = config.get(ConfigKey.PINNED_CHANNEL_ID)
@@ -694,12 +690,29 @@ class StockpileCog(commands.Cog):
 
             await delete_message(guild, old_channel_id, old_message_id)
 
-            # Clear saved message ID
-            await config_service.set_value(guild.id, COG_NAME, ConfigKey.PINNED_MESSAGE_ID, None)
-            await config_service.set_value(guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, None)
-            await session.commit()
-            self._config_cache.invalidate(guild.id)
+            await self._store_pinned_location(guild=guild, message_id=None, channel_id=None)
             logger.info(f"[{guild.name}] Pinned message deleted")
+
+    async def _store_pinned_location(
+        self, guild: discord.Guild, message_id: int | None, channel_id: int | None
+    ) -> None:
+        """Persist (or clear) where the pinned message lives.
+
+        Args:
+            guild (discord.Guild): Guild the pinned message belongs to
+            message_id (int | None): New message ID, or None to clear it
+            channel_id (int | None): New channel ID, or None to clear it
+        """
+        async with self.bot.database.session() as session:
+            config_service = ConfigService(session=session)
+            await config_service.set_value(
+                guild.id, COG_NAME, ConfigKey.PINNED_MESSAGE_ID, message_id
+            )
+            await config_service.set_value(
+                guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, channel_id
+            )
+            await session.commit()
+        self._config_cache.invalidate(guild.id)
 
     async def _check_channel(
         self,

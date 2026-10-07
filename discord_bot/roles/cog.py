@@ -466,7 +466,8 @@ class RolesCog(commands.Cog):
             guild: Discord guild
             is_add: True if reaction added, False if removed
         """
-        # Lookup panel by message
+        # Lookup panel by message; the session closes before any Discord
+        # call so a slow API round-trip never holds a database connection
         async with self.bot.database.session() as session:
             service = ReactionRolesService(session)
             panel = await service.get_by_message_id(
@@ -478,91 +479,91 @@ class RolesCog(commands.Cog):
             if not panel:
                 return
 
-            # Get member: reaction adds carry it in the payload, so an
-            # uncached member only costs an API fetch on removals
-            member = guild.get_member(payload.user_id) or payload.member
-            if not member:
-                try:
-                    member = await guild.fetch_member(payload.user_id)
-                except discord.NotFound:
-                    return
-
-            # Check required roles
-            member_role_ids = [r.id for r in member.roles]
-            if not panel.has_required_role(member_role_ids):
-                # Remove the reaction if added
-                if is_add:
-                    await self._remove_user_reaction(
-                        guild,
-                        payload.channel_id,
-                        payload.message_id,
-                        payload.emoji,
-                        payload.user_id,
-                    )
-                    # Send DM if configured
-                    if panel.dm_on_missing_role:
-                        await self._send_missing_role_dm(panel, guild, member)
+        # Get member: reaction adds carry it in the payload, so an
+        # uncached member only costs an API fetch on removals
+        member = guild.get_member(payload.user_id) or payload.member
+        if not member:
+            try:
+                member = await guild.fetch_member(payload.user_id)
+            except discord.NotFound:
                 return
 
-            # Parse emoji
-            emoji_str = str(payload.emoji.name)
-            emoji_id = payload.emoji.id if payload.emoji.is_custom_emoji() else None
-
-            # Find mapping
-            mapping = panel.find_mapping_by_emoji(emoji_str, emoji_id)
-            if not mapping:
-                # Invalid reaction - remove it
-                if is_add:
-                    await self._remove_user_reaction(
-                        guild,
-                        payload.channel_id,
-                        payload.message_id,
-                        payload.emoji,
-                        payload.user_id,
-                    )
-                return
-
-            role_id_raw = mapping.get("role_id")
-            if not role_id_raw:
-                logger.warning(f"[{guild.name}] No role_id in mapping for panel {panel.name}")
-                return
-
-            # Ensure role_id is an integer (may come as string from JSON)
-            role_id = int(role_id_raw)
-            role = guild.get_role(role_id)
-            if not role:
-                logger.warning(f"[{guild.name}] Role {role_id} not found for panel {panel.name}")
-                return
-
-            config = await self._get_config(guild.id)
-
-            # Handle based on panel type
-            if panel.panel_type == PanelType.TOGGLE:
-                await self._handle_toggle(panel, guild, member, role, is_add, config)
-            elif panel.panel_type == PanelType.EXCLUSIVE:
-                await self._handle_exclusive(
-                    panel,
+        # Check required roles
+        member_role_ids = [r.id for r in member.roles]
+        if not panel.has_required_role(member_role_ids):
+            # Remove the reaction if added
+            if is_add:
+                await self._remove_user_reaction(
                     guild,
-                    member,
-                    role,
-                    is_add,
-                    config,
-                    payload.channel_id,
-                    payload.message_id,
-                )
-            elif panel.panel_type == PanelType.VERIFY:
-                await self._handle_verify(
-                    panel,
-                    guild,
-                    member,
-                    role,
-                    is_add,
-                    config,
                     payload.channel_id,
                     payload.message_id,
                     payload.emoji,
                     payload.user_id,
                 )
+                # Send DM if configured
+                if panel.dm_on_missing_role:
+                    await self._send_missing_role_dm(panel, guild, member)
+            return
+
+        # Parse emoji
+        emoji_str = str(payload.emoji.name)
+        emoji_id = payload.emoji.id if payload.emoji.is_custom_emoji() else None
+
+        # Find mapping
+        mapping = panel.find_mapping_by_emoji(emoji_str, emoji_id)
+        if not mapping:
+            # Invalid reaction - remove it
+            if is_add:
+                await self._remove_user_reaction(
+                    guild,
+                    payload.channel_id,
+                    payload.message_id,
+                    payload.emoji,
+                    payload.user_id,
+                )
+            return
+
+        role_id_raw = mapping.get("role_id")
+        if not role_id_raw:
+            logger.warning(f"[{guild.name}] No role_id in mapping for panel {panel.name}")
+            return
+
+        # Ensure role_id is an integer (may come as string from JSON)
+        role_id = int(role_id_raw)
+        role = guild.get_role(role_id)
+        if not role:
+            logger.warning(f"[{guild.name}] Role {role_id} not found for panel {panel.name}")
+            return
+
+        config = await self._get_config(guild.id)
+
+        # Handle based on panel type
+        if panel.panel_type == PanelType.TOGGLE:
+            await self._handle_toggle(panel, guild, member, role, is_add, config)
+        elif panel.panel_type == PanelType.EXCLUSIVE:
+            await self._handle_exclusive(
+                panel,
+                guild,
+                member,
+                role,
+                is_add,
+                config,
+                payload.channel_id,
+                payload.message_id,
+            )
+        elif panel.panel_type == PanelType.VERIFY:
+            await self._handle_verify(
+                panel,
+                guild,
+                member,
+                role,
+                is_add,
+                config,
+                payload.channel_id,
+                payload.message_id,
+                payload.emoji,
+                payload.user_id,
+            )
 
     async def _handle_toggle(
         self,
