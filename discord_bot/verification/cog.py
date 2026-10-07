@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,6 +9,7 @@ import discord
 from discord.ext import commands, tasks
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import (
@@ -65,10 +65,6 @@ from discord_bot.verification.views import ModReviewView, VerificationPanelView
 
 logger = logging.getLogger(__name__)
 
-# Safety-net expiry for the per-guild welcome card gate cache; the cache is
-# also invalidated explicitly on config changes, cog toggles and guild removal
-_WELCOME_GATE_TTL_SECONDS = 60.0
-
 # A DM from a user without a pending verification costs a database lookup, a
 # scan of every shared guild (one session each) and a reply. Remember the
 # negative answer per user for a short while: repeated DMs are dropped from
@@ -98,9 +94,11 @@ class VerificationCog(commands.Cog):
         # Fire-and-forget tasks (e.g. immediate auto-rejections on restore):
         # strong references until done, failures logged as they happen
         self._background = BackgroundTasks(logger=logger)
-        # Welcome card gate per guild: (expiry, required role IDs or None if
-        # inactive), so on_member_update doesn't hit the DB on every role change
-        self._welcome_gate_cache: dict[int, tuple[float, list[int] | None]] = {}
+        # Per-guild enabled flag + config, so on_member_update, DM intake and
+        # interaction checks do not open a database session per event. The
+        # cache is invalidated on config changes, cog toggles, guild removal
+        # and after the cog writes config itself (panel IDs)
+        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         # Users recently told they have no pending verification (see on_message)
         self._no_pending_dm_cache: TTLCache[int, bool] = TTLCache(
             ttl_seconds=_NO_PENDING_DM_TTL_SECONDS, max_entries=_NO_PENDING_DM_MAX_USERS
@@ -448,7 +446,7 @@ class VerificationCog(commands.Cog):
             await session.commit()
 
     async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild.
+        """Check if the cog is enabled for a guild (cached).
 
         Args:
             guild_id (int): Guild ID
@@ -456,17 +454,14 @@ class VerificationCog(commands.Cog):
         Returns:
             bool: True if the cog is enabled
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            return await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).enabled
 
     async def _get_welcome_card_gate(self, guild_id: int) -> list[int] | None:
         """Get the required role IDs for the welcome card, or None if inactive.
 
-        Cached per guild with a short TTL: on_member_update fires for every
-        role change of every member, so this avoids opening database sessions
-        per event. The cache is invalidated on config changes, cog toggles
-        and guild removal.
+        Served from the config cache: on_member_update fires for every role
+        change of every member, so this must not open a database session
+        per event.
 
         Args:
             guild_id (int): Guild ID
@@ -475,21 +470,10 @@ class VerificationCog(commands.Cog):
             list[int] | None: Required role IDs, or None if the cog or the
                 welcome card is disabled.
         """
-        now = time.monotonic()
-        cached = self._welcome_gate_cache.get(guild_id)
-        if cached is not None and cached[0] > now:
-            return cached[1]
-
-        gate: list[int] | None = None
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            if await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME):
-                config = await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
-                if config.get(ConfigKey.WELCOME_CARD_ENABLED):
-                    gate = list(config.get(ConfigKey.WELCOME_CARD_REQUIRED_ROLES) or [])
-
-        self._welcome_gate_cache[guild_id] = (now + _WELCOME_GATE_TTL_SECONDS, gate)
-        return gate
+        snapshot = await self._config_cache.get(guild_id)
+        if not snapshot.enabled or not snapshot.config.get(ConfigKey.WELCOME_CARD_ENABLED):
+            return None
+        return list(snapshot.config.get(ConfigKey.WELCOME_CARD_REQUIRED_ROLES) or [])
 
     # Configuration keys that require updating the panel
     _PANEL_UPDATE_KEYS = frozenset(
@@ -529,7 +513,7 @@ class VerificationCog(commands.Cog):
             guild (discord.Guild): Guild where configuration changed
             keys (list[str]): List of configuration keys that changed
         """
-        self._welcome_gate_cache.pop(guild.id, None)
+        self._config_cache.invalidate(guild.id)
         self._schedule.reset(guild.id)
         keys_set = set(keys)
 
@@ -552,7 +536,7 @@ class VerificationCog(commands.Cog):
             guild (discord.Guild): Guild where state changed
             enabled (bool): True if enabled, False if disabled
         """
-        self._welcome_gate_cache.pop(guild.id, None)
+        self._config_cache.invalidate(guild.id)
         self._schedule.reset(guild.id)
         if enabled:
             logger.info(f"[{guild.name}] Cog enabled, creating panel")
@@ -590,6 +574,7 @@ class VerificationCog(commands.Cog):
                 value=None,
             )
             await session.commit()
+        self._config_cache.invalidate(guild.id)
 
     @tasks.loop(minutes=1)
     async def health_check_loop(self) -> None:
@@ -1001,6 +986,10 @@ class VerificationCog(commands.Cog):
     ) -> dict[str, Any]:
         """Get all cog configuration for a guild.
 
+        With a config_service the read goes through that session (fresh, for
+        callers that write in the same transaction); without one it is served
+        from the per-guild cache.
+
         Args:
             guild_id (int): Guild ID
             config_service (ConfigService | None): Existing service to reuse session
@@ -1010,9 +999,7 @@ class VerificationCog(commands.Cog):
         """
         if config_service:
             return await config_service.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
-        async with self.bot.database.session() as session:
-            svc = ConfigService(session=session)
-            return await svc.get_all_config(guild_id=guild_id, cog_name=COG_NAME)
+        return (await self._config_cache.get(guild_id)).config
 
     def _format_message(self, template: str | None = None, **kwargs: str | None) -> str:
         """Replace placeholders in a message.
@@ -1397,13 +1384,7 @@ class VerificationCog(commands.Cog):
             ):
                 return
 
-            # Fetch the full config fresh only when actually posting the card
-            async with self.bot.database.session() as session:
-                config_service = ConfigService(session=session)
-                config = await config_service.get_all_config(
-                    guild_id=after.guild.id, cog_name=COG_NAME
-                )
-
+            config = await self._get_all_config(after.guild.id)
             await post_welcome_card(guild=after.guild, config=config, member=after)
         except Exception as e:
             logger.exception(f"[{after.guild.name}] Error in on_member_update: {e}")
@@ -1416,7 +1397,7 @@ class VerificationCog(commands.Cog):
             guild (discord.Guild): Guild the bot left.
         """
         self._schedule.reset(guild.id)
-        self._welcome_gate_cache.pop(guild.id, None)
+        self._config_cache.invalidate(guild.id)
         self._pending_dm_verifications = {
             user_id: pending
             for user_id, pending in self._pending_dm_verifications.items()

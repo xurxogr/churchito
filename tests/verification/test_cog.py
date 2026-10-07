@@ -5229,6 +5229,18 @@ class TestWelcomeCardGateCache:
         after.guild.name = "Test Guild"
         return before, after
 
+    async def test_member_update_does_not_open_a_session(
+        self, verification_cog: VerificationCog
+    ) -> None:
+        """A cached gate must serve role updates without touching the database."""
+        before, after = self._make_member_pair()
+        await _prime_config_cache(verification_cog, guild_id=123)
+
+        with patch.object(verification_cog.bot.database, "session") as mock_session:
+            await verification_cog.on_member_update(before, after)
+
+        mock_session.assert_not_called()
+
     async def test_member_update_reuses_cached_gate(
         self, verification_cog: VerificationCog
     ) -> None:
@@ -5281,8 +5293,7 @@ class TestWelcomeCardGateCache:
             await verification_cog.on_member_update(before, after)
 
             # Force the entry to be expired
-            expires_at, gate = verification_cog._welcome_gate_cache[123]
-            verification_cog._welcome_gate_cache[123] = (expires_at - 10_000, gate)
+            verification_cog._config_cache.invalidate(123)
 
             await verification_cog.on_member_update(before, after)
 
@@ -5295,11 +5306,11 @@ class TestWelcomeCardGateCache:
         guild = MagicMock(spec=discord.Guild)
         guild.id = 123
         guild.name = "Test Guild"
-        verification_cog._welcome_gate_cache[123] = (float("inf"), [111])
+        await _prime_config_cache(verification_cog, guild_id=123)
 
         await verification_cog.on_config_changed(guild, ["welcome_card_enabled"])
 
-        assert 123 not in verification_cog._welcome_gate_cache
+        assert len(verification_cog._config_cache) == 0
 
     async def test_cog_toggle_invalidates_gate_cache(
         self, verification_cog: VerificationCog
@@ -5308,7 +5319,7 @@ class TestWelcomeCardGateCache:
         guild = MagicMock(spec=discord.Guild)
         guild.id = 123
         guild.name = "Test Guild"
-        verification_cog._welcome_gate_cache[123] = (float("inf"), [111])
+        await _prime_config_cache(verification_cog, guild_id=123)
 
         with patch.object(
             verification_cog,
@@ -5317,17 +5328,27 @@ class TestWelcomeCardGateCache:
         ):
             await verification_cog.on_cog_toggled(guild, enabled=True)
 
-        assert 123 not in verification_cog._welcome_gate_cache
+        assert len(verification_cog._config_cache) == 0
 
     async def test_guild_remove_clears_gate_cache(self, verification_cog: VerificationCog) -> None:
         """Test that leaving a guild drops its cached gate."""
         guild = MagicMock(spec=discord.Guild)
         guild.id = 123
-        verification_cog._welcome_gate_cache[123] = (float("inf"), [111])
+        await _prime_config_cache(verification_cog, guild_id=123)
 
         await verification_cog.on_guild_remove(guild)
 
-        assert 123 not in verification_cog._welcome_gate_cache
+        assert len(verification_cog._config_cache) == 0
+
+
+async def _prime_config_cache(cog: VerificationCog, guild_id: int) -> None:
+    """Store a snapshot for a guild so a test can check it gets dropped."""
+    with (
+        patch.object(ConfigService, "is_cog_enabled", new_callable=AsyncMock, return_value=True),
+        patch.object(ConfigService, "get_all_config", new_callable=AsyncMock, return_value={}),
+    ):
+        await cog._get_all_config(guild_id)
+    assert len(cog._config_cache) == 1
 
 
 class TestHealthCheckTaskMethods:

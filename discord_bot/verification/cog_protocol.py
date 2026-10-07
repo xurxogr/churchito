@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import discord
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils.keyed_locks import KeyedLocks
 
@@ -19,6 +20,7 @@ class VerificationCogHandlers(Protocol):
     """Members of the verification cog the handlers and panel use."""
 
     bot: DiscordBot
+    _config_cache: CogConfigCache
     _pending_dm_verifications: dict[int, tuple[int, int]]
     _user_locks: KeyedLocks
     _request_locks: KeyedLocks

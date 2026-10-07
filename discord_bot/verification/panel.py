@@ -267,6 +267,7 @@ async def create_verification_message(
             value=channel.id,
         )
         await session.commit()
+        cog._config_cache.invalidate(guild.id)
         logger.info(f"[{guild.name}] Verification panel created in #{channel.name}")
     except discord.Forbidden:
         logger.error(f"[{guild.name}] No permission to send panel in #{channel.name}")
