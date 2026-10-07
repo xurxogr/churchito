@@ -1,6 +1,7 @@
 """Router for reaction panels management."""
 
 import logging
+from collections.abc import Iterable
 from typing import Annotated, Any
 
 import discord
@@ -9,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from discord_bot.common.utils import delete_message
+from discord_bot.common.utils import delete_message, find_unassignable_roles
 from discord_bot.i18n import get_i18n_service
 from discord_bot.roles.formatters import build_panel_embed
 from discord_bot.roles.models import PanelType, ReactionPanel
@@ -197,6 +198,40 @@ def _get_guild_data(
     return discord_guild, channels, roles, emojis
 
 
+def _validate_mapping_roles(
+    *, discord_guild: Any, role_ids: Iterable[int], user: dict[str, Any]
+) -> None:
+    """Reject mappings to roles the bot, or the editing user, must not hand out.
+
+    Skipped when the guild is not in the bot's cache (nothing to check against),
+    matching how the rest of the dashboard degrades without the bot.
+
+    Args:
+        discord_guild (Any): Cached ``discord.Guild`` or None.
+        role_ids (Iterable[int]): Role IDs referenced by the panel mappings.
+        user (dict[str, Any]): Session user editing the panel.
+
+    Raises:
+        HTTPException: 400 listing every role that cannot be mapped.
+    """
+    if discord_guild is None:
+        return
+
+    roles: list[discord.Role] = []
+    problems: list[str] = []
+    for role_id in dict.fromkeys(role_ids):
+        role = discord_guild.get_role(role_id)
+        if role is None:
+            problems.append(f"role {role_id} does not exist in this server")
+        else:
+            roles.append(role)
+
+    actor = discord_guild.get_member(int(user.get("id", 0)))
+    problems.extend(find_unassignable_roles(guild=discord_guild, roles=roles, actor=actor))
+    if problems:
+        raise HTTPException(status_code=400, detail="Cannot map roles: " + "; ".join(problems))
+
+
 @router.get("/{guild_id}/panels", response_class=HTMLResponse)
 async def list_panels(
     request: Request,
@@ -304,6 +339,9 @@ async def create_panel(
 
     discord_guild, channels, roles, emojis = _get_guild_data(request=request, guild_id=guild_id)
     guild_name = discord_guild.name if discord_guild else "Unknown"
+    _validate_mapping_roles(
+        discord_guild=discord_guild, role_ids=[m["role_id"] for m in mappings], user=user
+    )
 
     service = ReactionRolesService(session)
 
@@ -444,6 +482,9 @@ async def update_panel(
 
     mappings, embed_cfg, req_roles = parse_panel_json_fields(
         role_mappings=role_mappings, embed_config=embed_config, required_roles=required_roles
+    )
+    _validate_mapping_roles(
+        discord_guild=discord_guild, role_ids=[m["role_id"] for m in mappings], user=user
     )
     try:
         channel_id_int = int(channel_id)

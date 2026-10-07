@@ -10,6 +10,7 @@ from discord_bot.common.utils.command_name import (
 from discord_bot.common.utils.discord import (
     DISCORD_CDN_DOMAINS,
     delete_message,
+    find_unassignable_roles,
     has_any_of_roles,
     has_any_role,
     is_valid_discord_cdn_url,
@@ -40,6 +41,7 @@ __all__ = [
     "TTLCache",
     "choose_command_name",
     "delete_message",
+    "find_unassignable_roles",
     "get_embed_sections_columns",
     "get_hex_display_name",
     "has_any_of_roles",

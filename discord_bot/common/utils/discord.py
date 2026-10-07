@@ -1,6 +1,7 @@
 """Utilities for Discord operations."""
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 import discord
@@ -128,3 +129,54 @@ def has_any_role(member: discord.Member, role_ids: list[int]) -> bool:
     if not role_ids:
         return member.guild_permissions.manage_guild
     return has_any_of_roles(member=member, role_ids=role_ids)
+
+
+def _role_label(role: discord.Role) -> str:
+    """Render a role the way Discord shows it (``@everyone`` keeps its own name).
+
+    Args:
+        role (discord.Role): Role to label.
+
+    Returns:
+        str: ``@Name`` for regular roles, the raw name for ``@everyone``.
+    """
+    return role.name if role.is_default() else f"@{role.name}"
+
+
+def find_unassignable_roles(
+    *,
+    guild: discord.Guild,
+    roles: Iterable[discord.Role],
+    actor: discord.Member | None = None,
+) -> list[str]:
+    """Explain why each role must not be handed out by the bot on behalf of ``actor``.
+
+    Discord refuses to assign ``@everyone``, integration-managed roles and roles at
+    or above the bot's top role, so a panel mapping them would silently fail. Roles
+    at or above the actor's own top role are rejected too: otherwise anyone allowed
+    to edit panels could grant themselves (or others) a role they could never assign
+    by hand. The guild owner outranks every role and is exempt from that check.
+
+    Args:
+        guild (discord.Guild): Guild the roles belong to.
+        roles (Iterable[discord.Role]): Roles about to be mapped.
+        actor (discord.Member | None): Member requesting the mapping, if known.
+
+    Returns:
+        list[str]: One human-readable problem per rejected role, empty when all are fine.
+    """
+    bot_top_role = guild.me.top_role if guild.me is not None else None
+    actor_top_role = actor.top_role if actor is not None and actor.id != guild.owner_id else None
+
+    problems: list[str] = []
+    for role in roles:
+        label = _role_label(role)
+        if role.is_default():
+            problems.append(f"{label} cannot be assigned")
+        elif role.managed:
+            problems.append(f"{label} is managed by an integration")
+        elif bot_top_role is not None and role >= bot_top_role:
+            problems.append(f"{label} is above the bot's top role")
+        elif actor_top_role is not None and role >= actor_top_role:
+            problems.append(f"{label} is above your top role")
+    return problems

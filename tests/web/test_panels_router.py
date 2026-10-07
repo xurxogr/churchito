@@ -573,6 +573,51 @@ class TestListPanelsDirectCall:
             assert context["panels"][0]["name"] == "TestPanel"
 
 
+def _guild_with_roles(*roles: MagicMock, actor: MagicMock | None = None) -> MagicMock:
+    """Build a cached guild exposing ``roles`` by ID and ``actor`` as the editing member.
+
+    Args:
+        *roles (MagicMock): Roles resolvable through ``get_role``.
+        actor (MagicMock | None): Member returned by ``get_member``.
+
+    Returns:
+        MagicMock: Guild mock with a bot member whose top role sits at position 50.
+    """
+    guild = MagicMock()
+    guild.name = "Test Guild"
+    guild.text_channels = []
+    guild.roles = []
+    guild.emojis = []
+    guild.owner_id = 1
+    guild.me = MagicMock()
+    guild.me.top_role = MagicMock()
+    guild.me.top_role.position = 50
+    guild.get_role.side_effect = lambda role_id: next((r for r in roles if r.id == role_id), None)
+    guild.get_member.return_value = actor
+    return guild
+
+
+def _mapped_role(role_id: int, name: str, *, position: int) -> MagicMock:
+    """Build a role mock ordered by ``position``.
+
+    Args:
+        role_id (int): Role ID.
+        name (str): Role name.
+        position (int): Hierarchy position.
+
+    Returns:
+        MagicMock: Role mock.
+    """
+    role = MagicMock()
+    role.id = role_id
+    role.name = name
+    role.position = position
+    role.managed = False
+    role.is_default.return_value = False
+    role.__ge__ = lambda self, other: self.position >= other.position
+    return role
+
+
 class TestCreatePanelDirectCall:
     """Tests for create_panel endpoint called directly."""
 
@@ -775,6 +820,120 @@ class TestCreatePanelDirectCall:
             )
         assert exc_info.value.status_code == 400
         assert "Invalid role mappings" in exc_info.value.detail
+
+    @pytest.mark.parametrize(
+        ("role", "actor", "expected_detail"),
+        [
+            (_mapped_role(5, "Admin", position=60), None, "@Admin is above the bot's top role"),
+            (_mapped_role(5, "Admin", position=10), None, "@Admin is above your top role"),
+        ],
+    )
+    async def test_rejects_roles_the_bot_or_user_cannot_assign(
+        self,
+        mock_request: MagicMock,
+        mock_session: AsyncMock,
+        test_user: dict[str, Any],
+        role: MagicMock,
+        actor: MagicMock | None,
+        expected_detail: str,
+    ) -> None:
+        """Mappings to roles above the bot or above the editing user are refused."""
+        if actor is None:
+            actor = MagicMock()
+            actor.id = int(test_user["id"])
+            actor.top_role = MagicMock()
+            actor.top_role.position = 5
+        mock_request.app.state.bot = MagicMock()
+        mock_request.app.state.bot.get_guild.return_value = _guild_with_roles(role, actor=actor)
+
+        with patch("discord_bot.web.routers.panels.ReactionRolesService") as mock_service_cls:
+            mock_service = mock_service_cls.return_value
+            mock_service.create_panel = AsyncMock()
+
+            with pytest.raises(HTTPException) as exc_info:
+                await create_panel(
+                    request=mock_request,
+                    guild_id=123,
+                    user=test_user,
+                    session=mock_session,
+                    name="ValidName",
+                    channel_id="456",
+                    panel_type="toggle",
+                    role_mappings='[{"emoji": "👍", "role_id": "5"}]',
+                )
+
+        assert exc_info.value.status_code == 400
+        assert expected_detail in exc_info.value.detail
+        mock_service.create_panel.assert_not_awaited()
+        mock_session.commit.assert_not_called()
+
+    async def test_rejects_roles_missing_from_the_guild(
+        self,
+        mock_request: MagicMock,
+        mock_session: AsyncMock,
+        test_user: dict[str, Any],
+    ) -> None:
+        """A role ID the guild does not know is refused by ID."""
+        mock_request.app.state.bot = MagicMock()
+        mock_request.app.state.bot.get_guild.return_value = _guild_with_roles()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await create_panel(
+                request=mock_request,
+                guild_id=123,
+                user=test_user,
+                session=mock_session,
+                name="ValidName",
+                channel_id="456",
+                panel_type="toggle",
+                role_mappings='[{"emoji": "👍", "role_id": "42"}]',
+            )
+
+        assert exc_info.value.status_code == 400
+        assert "role 42 does not exist" in exc_info.value.detail
+        mock_session.commit.assert_not_called()
+
+    async def test_accepts_roles_below_bot_and_user(
+        self,
+        mock_request: MagicMock,
+        mock_session: AsyncMock,
+        test_user: dict[str, Any],
+    ) -> None:
+        """A role under both top roles passes validation and reaches the service."""
+        mock_request.app.state.templates = MagicMock(spec=Jinja2Templates)
+        mock_request.app.state.templates.TemplateResponse.return_value = MagicMock()
+        actor = MagicMock()
+        actor.id = int(test_user["id"])
+        actor.top_role = MagicMock()
+        actor.top_role.position = 40
+        mock_request.app.state.bot = MagicMock()
+        mock_request.app.state.bot.get_guild.return_value = _guild_with_roles(
+            _mapped_role(5, "Member", position=10), actor=actor
+        )
+
+        with (
+            patch("discord_bot.web.routers.panels.ReactionRolesService") as mock_service_cls,
+            patch("discord_bot.web.routers.panels.get_csrf_token", return_value="test_token"),
+        ):
+            mock_service = mock_service_cls.return_value
+            mock_service.get_by_name = AsyncMock(return_value=None)
+            mock_service.create_panel = AsyncMock()
+            mock_service.get_all_for_guild = AsyncMock(return_value=[])
+
+            await create_panel(
+                request=mock_request,
+                guild_id=123,
+                user=test_user,
+                session=mock_session,
+                name="ValidName",
+                channel_id="456",
+                panel_type="toggle",
+                role_mappings='[{"emoji": "👍", "role_id": "5"}]',
+            )
+
+        assert mock_service.create_panel.await_args.kwargs["role_mappings"] == [
+            {"emoji": "👍", "role_id": 5}
+        ]
 
     async def test_rejects_non_object_embed_config(
         self,
@@ -1447,6 +1606,46 @@ class TestUpdatePanelDirectCall:
             )
 
         assert mock_panel.role_mappings == [{"emoji": "👍", "role_id": 1234567890123456789}]
+
+    async def test_rejects_roles_above_the_bot(
+        self,
+        mock_request: MagicMock,
+        mock_session: AsyncMock,
+        test_user: dict[str, Any],
+    ) -> None:
+        """Updating a panel with a mapping above the bot's top role is refused."""
+        mock_request.app.state.bot = MagicMock()
+        mock_request.app.state.bot.get_guild.return_value = _guild_with_roles(
+            _mapped_role(5, "Admin", position=60)
+        )
+
+        mock_panel = MagicMock(spec=ReactionPanel)
+        mock_panel.name = "Panel"
+        mock_panel.guild_id = 123
+        mock_panel.role_mappings = []
+
+        with patch("discord_bot.web.routers.panels.ReactionRolesService") as mock_service_cls:
+            mock_service = mock_service_cls.return_value
+            mock_service.get_by_id = AsyncMock(return_value=mock_panel)
+
+            with pytest.raises(HTTPException) as exc_info:
+                await update_panel(
+                    request=mock_request,
+                    guild_id=123,
+                    panel_id=1,
+                    user=test_user,
+                    session=mock_session,
+                    name="Panel",
+                    channel_id="456",
+                    panel_type="toggle",
+                    role_mappings='[{"emoji": "👍", "role_id": "5"}]',
+                    required_roles="[]",
+                )
+
+        assert exc_info.value.status_code == 400
+        assert "@Admin is above the bot's top role" in exc_info.value.detail
+        assert mock_panel.role_mappings == []
+        mock_session.commit.assert_not_called()
 
     @pytest.mark.parametrize(
         ("role_mappings", "embed_config", "expected_detail"),

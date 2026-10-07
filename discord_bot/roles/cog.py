@@ -17,6 +17,7 @@ from discord_bot.common.utils import (
     TTLCache,
     choose_command_name,
     delete_message,
+    find_unassignable_roles,
     has_any_of_roles,
     utc_timestamp,
 )
@@ -1193,6 +1194,14 @@ class RolesCog(commands.Cog):
         if not has_any_of_roles(member=member, role_ids=manage_roles):
             await interaction.response.send_message(
                 config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
+                ephemeral=True,
+            )
+            return
+
+        problems = find_unassignable_roles(guild=interaction.guild, roles=[role], actor=member)
+        if problems:
+            await interaction.response.send_message(
+                "Cannot map this role: " + "; ".join(problems),
                 ephemeral=True,
             )
             return

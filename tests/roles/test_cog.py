@@ -74,6 +74,9 @@ def mock_role() -> MagicMock:
     role.id = 100
     role.name = "TestRole"
     role.mention = "<@&100>"
+    role.is_default.return_value = False
+    role.managed = False
+    role.__ge__ = MagicMock(return_value=False)
     return role
 
 
@@ -84,6 +87,9 @@ def mock_role2() -> MagicMock:
     role.id = 200
     role.name = "TestRole2"
     role.mention = "<@&200>"
+    role.is_default.return_value = False
+    role.managed = False
+    role.__ge__ = MagicMock(return_value=False)
     return role
 
 
@@ -2402,12 +2408,68 @@ class TestHandleAddRoleSuccess:
         target_role.id = 555
         target_role.name = "TargetRole"
         target_role.mention = "<@&555>"
+        target_role.is_default.return_value = False
+        target_role.managed = False
+        target_role.__ge__ = MagicMock(return_value=False)
 
         await roles_cog._handle_add_role(mock_interaction, "TestPanel", "👍", target_role, None)
 
         mock_interaction.response.send_message.assert_called_once()
         call_args = mock_interaction.response.send_message.call_args
         assert "added" in call_args[0][0] or "mapping" in call_args[0][0].lower()
+
+    async def test_rejects_role_above_the_bot(
+        self,
+        roles_cog: RolesCog,
+        mock_interaction: MagicMock,
+        mock_guild: MagicMock,
+        mock_member: MagicMock,
+        mock_role: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """A role the bot (or the invoker) cannot assign is refused before touching the panel."""
+        mock_interaction.guild = mock_guild
+        mock_interaction.user = mock_member
+        mock_member.roles = [mock_role]
+        await enable_cog_for_guild(test_database, mock_guild.id)
+
+        async with test_database.session() as session:
+            config_service = ConfigService(session)
+            await config_service.set_value(
+                guild_id=mock_guild.id,
+                cog_name=COG_NAME,
+                key=ConfigKey.MANAGE_ROLES,
+                value=[mock_role.id],
+            )
+            service = ReactionRolesService(session)
+            await service.create_panel(
+                guild_id=mock_guild.id,
+                channel_id=456,
+                name="TestPanel",
+                panel_type=PanelType.TOGGLE,
+                created_by=789,
+                guild_name="Test Guild",
+            )
+            await session.commit()
+
+        target_role = MagicMock(spec=discord.Role)
+        target_role.id = 555
+        target_role.name = "Admin"
+        target_role.is_default.return_value = False
+        target_role.managed = False
+        target_role.__ge__ = MagicMock(return_value=True)  # at/above the bot's top role
+
+        await roles_cog._handle_add_role(mock_interaction, "TestPanel", "👍", target_role, None)
+
+        call_args = mock_interaction.response.send_message.call_args
+        assert "above the bot" in call_args[0][0]
+        assert call_args[1]["ephemeral"] is True
+        async with test_database.session() as session:
+            panel = await ReactionRolesService(session).get_by_name(
+                guild_id=mock_guild.id, name="TestPanel"
+            )
+            assert panel is not None
+            assert panel.role_mappings == []
 
     async def test_rejects_mapping_beyond_reaction_limit(
         self,
@@ -2452,6 +2514,9 @@ class TestHandleAddRoleSuccess:
         target_role.id = 555
         target_role.name = "TargetRole"
         target_role.mention = "<@&555>"
+        target_role.is_default.return_value = False
+        target_role.managed = False
+        target_role.__ge__ = MagicMock(return_value=False)
 
         await roles_cog._handle_add_role(mock_interaction, "TestPanel", "🆕", target_role, None)
 
@@ -4041,6 +4106,9 @@ class TestHandleAddRoleValidation:
         target_role = MagicMock(spec=discord.Role)
         target_role.id = 666
         target_role.name = "NewRole"
+        target_role.is_default.return_value = False
+        target_role.managed = False
+        target_role.__ge__ = MagicMock(return_value=False)
 
         await roles_cog._handle_add_role(mock_interaction, "TestPanel", "👍", target_role, None)
 
@@ -4089,6 +4157,9 @@ class TestHandleAddRoleValidation:
         target_role.id = 666
         target_role.name = "NewRole"
         target_role.mention = "<@&666>"
+        target_role.is_default.return_value = False
+        target_role.managed = False
+        target_role.__ge__ = MagicMock(return_value=False)
 
         await roles_cog._handle_add_role(mock_interaction, "TestPanel", "👍", target_role, None)
 

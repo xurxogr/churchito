@@ -9,7 +9,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
-from discord_bot.common.utils import delete_message, has_any_of_roles, has_any_role, utc_timestamp
+from discord_bot.common.utils import (
+    delete_message,
+    find_unassignable_roles,
+    has_any_of_roles,
+    has_any_role,
+    utc_timestamp,
+)
 
 
 @contextmanager
@@ -169,3 +175,138 @@ class TestDeleteMessage:
         guild = self._make_guild(delete_mock=delete_mock)
 
         assert await delete_message(guild=guild, channel_id=1, message_id=2) is False
+
+
+def _role(name: str, *, position: int, managed: bool = False, default: bool = False) -> MagicMock:
+    """Build a role mock ordered by ``position`` like ``discord.Role``.
+
+    Args:
+        name (str): Role name.
+        position (int): Hierarchy position; higher outranks lower.
+        managed (bool): Whether an integration owns the role.
+        default (bool): Whether this is ``@everyone``.
+
+    Returns:
+        MagicMock: Role mock with comparison operators wired to ``position``.
+    """
+    role = MagicMock(spec=discord.Role)
+    role.name = name
+    role.position = position
+    role.managed = managed
+    role.is_default.return_value = default
+    role.__ge__ = lambda self, other: self.position >= other.position
+    return role
+
+
+def _guild(*, bot_top: MagicMock | None, owner_id: int = 1) -> MagicMock:
+    """Build a guild mock whose bot member has ``bot_top`` as top role.
+
+    Args:
+        bot_top (MagicMock | None): Bot's top role, or None when the bot member is unknown.
+        owner_id (int): Guild owner ID.
+
+    Returns:
+        MagicMock: Guild mock.
+    """
+    guild = MagicMock(spec=discord.Guild)
+    guild.owner_id = owner_id
+    if bot_top is None:
+        guild.me = None
+    else:
+        guild.me = MagicMock(spec=discord.Member)
+        guild.me.top_role = bot_top
+    return guild
+
+
+def _actor(*, member_id: int, top_role: MagicMock) -> MagicMock:
+    """Build an acting member mock.
+
+    Args:
+        member_id (int): Member ID.
+        top_role (MagicMock): Member's top role.
+
+    Returns:
+        MagicMock: Member mock.
+    """
+    actor = MagicMock(spec=discord.Member)
+    actor.id = member_id
+    actor.top_role = top_role
+    return actor
+
+
+class TestFindUnassignableRoles:
+    """find_unassignable_roles: what the bot and the actor may hand out."""
+
+    def test_accepts_roles_below_bot_and_actor(self) -> None:
+        """A plain role under both top roles yields no problem."""
+        guild = _guild(bot_top=_role("Bot", position=50))
+        actor = _actor(member_id=7, top_role=_role("Mod", position=40))
+
+        result = find_unassignable_roles(
+            guild=guild, roles=[_role("Member", position=10)], actor=actor
+        )
+
+        assert result == []
+
+    def test_rejects_everyone_and_managed_roles(self) -> None:
+        """@everyone and integration roles can never be assigned."""
+        guild = _guild(bot_top=_role("Bot", position=50))
+
+        result = find_unassignable_roles(
+            guild=guild,
+            roles=[
+                _role("@everyone", position=0, default=True),
+                _role("Nitro Booster", position=5, managed=True),
+            ],
+        )
+
+        assert result == [
+            "@everyone cannot be assigned",
+            "@Nitro Booster is managed by an integration",
+        ]
+
+    def test_rejects_roles_at_or_above_the_bot(self) -> None:
+        """Equal position counts as above: Discord refuses it too."""
+        guild = _guild(bot_top=_role("Bot", position=50))
+
+        result = find_unassignable_roles(
+            guild=guild, roles=[_role("Admin", position=60), _role("Peer", position=50)]
+        )
+
+        assert result == [
+            "@Admin is above the bot's top role",
+            "@Peer is above the bot's top role",
+        ]
+
+    def test_rejects_roles_at_or_above_the_actor(self) -> None:
+        """A role the actor could not assign by hand is refused even if the bot could."""
+        guild = _guild(bot_top=_role("Bot", position=90))
+        actor = _actor(member_id=7, top_role=_role("Mod", position=40))
+
+        result = find_unassignable_roles(
+            guild=guild, roles=[_role("Senior Mod", position=45)], actor=actor
+        )
+
+        assert result == ["@Senior Mod is above your top role"]
+
+    def test_guild_owner_is_exempt_from_the_actor_check(self) -> None:
+        """The owner outranks every role regardless of their top role."""
+        guild = _guild(bot_top=_role("Bot", position=90), owner_id=7)
+        actor = _actor(member_id=7, top_role=_role("Nothing", position=1))
+
+        result = find_unassignable_roles(
+            guild=guild, roles=[_role("Senior Mod", position=45)], actor=actor
+        )
+
+        assert result == []
+
+    def test_skips_bot_check_when_bot_member_is_unknown(self) -> None:
+        """Without a cached bot member only the actor check applies."""
+        guild = _guild(bot_top=None)
+        actor = _actor(member_id=7, top_role=_role("Mod", position=40))
+
+        result = find_unassignable_roles(
+            guild=guild, roles=[_role("Member", position=10)], actor=actor
+        )
+
+        assert result == []
