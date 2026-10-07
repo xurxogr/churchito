@@ -314,8 +314,9 @@ function addNewMappingRow() {
     // Build role options
     let roleOptions = `<option value="">${window.i18n.selectRole}</option>`;
     for (const role of window.createFormRoles) {
-        const colorStyle = role.color ? `style="color: ${role.color}"` : '';
-        roleOptions += `<option value="${role.id}" ${colorStyle}>@${role.name}</option>`;
+        // Only a literal hex colour may reach the style attribute
+        const colorStyle = /^#[0-9a-fA-F]{6}$/.test(role.color || '') ? `style="color: ${escapeHtml(role.color)}"` : '';
+        roleOptions += `<option value="${escapeHtml(role.id)}" ${colorStyle}>@${escapeHtml(role.name)}</option>`;
     }
 
     row.innerHTML = `
@@ -399,8 +400,8 @@ function buildEmojiPickerContent() {
     if (window.guildEmojis && window.guildEmojis.length > 0) {
         html += `<div class="emoji-section"><div class="emoji-section-title">${window.i18n.serverEmojis}</div><div class="emoji-grid">`;
         for (const emoji of window.guildEmojis) {
-            html += `<button type="button" class="emoji-item" onclick="selectEmoji('${emoji.name}', '${emoji.id}', '${emoji.url}')" title=":${emoji.name}:">
-                <img src="${emoji.url}" alt="${emoji.name}" class="emoji-img">
+            html += `<button type="button" class="emoji-item" onclick="selectEmojiFromButton(this)" data-emoji="${escapeHtml(emoji.name)}" data-emoji-id="${escapeHtml(emoji.id)}" data-emoji-url="${escapeHtml(emoji.url)}" title=":${escapeHtml(emoji.name)}:">
+                <img src="${escapeHtml(emoji.url)}" alt="${escapeHtml(emoji.name)}" class="emoji-img">
             </button>`;
         }
         html += '</div></div>';
@@ -409,12 +410,16 @@ function buildEmojiPickerContent() {
     // Common Unicode emojis
     html += `<div class="emoji-section"><div class="emoji-section-title">${window.i18n.commonEmojis}</div><div class="emoji-grid">`;
     for (const emoji of window.commonEmojis) {
-        html += `<button type="button" class="emoji-item" onclick="selectEmoji('${emoji}', '', '')">${emoji}</button>`;
+        html += `<button type="button" class="emoji-item" onclick="selectEmojiFromButton(this)" data-emoji="${escapeHtml(emoji)}" data-emoji-id="" data-emoji-url="">${escapeHtml(emoji)}</button>`;
     }
     html += '</div></div>';
 
     html += '</div>';
     return html;
+}
+
+function selectEmojiFromButton(btn) {
+    selectEmoji(btn.dataset.emoji, btn.dataset.emojiId, btn.dataset.emojiUrl);
 }
 
 function selectEmoji(emoji, emojiId, emojiUrl) {
@@ -430,7 +435,7 @@ function selectEmoji(emoji, emojiId, emojiUrl) {
     emojiIdInput.value = emojiId || '';
 
     if (emojiUrl) {
-        preview.innerHTML = `<img src="${emojiUrl}" alt="${emoji}" class="emoji-preview-img">`;
+        preview.innerHTML = `<img src="${escapeHtml(emojiUrl)}" alt="${escapeHtml(emoji)}" class="emoji-preview-img">`;
     } else {
         preview.textContent = emoji;
     }

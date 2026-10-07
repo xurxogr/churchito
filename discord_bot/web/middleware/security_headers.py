@@ -9,7 +9,9 @@ from starlette.types import ASGIApp
 
 # Content Security Policy
 # - default-src 'self': Only resources from same origin by default
-# - script-src: Scripts from same origin + inline + unpkg.com (for HTMX CDN)
+# - script-src: Scripts from same origin + inline + unpkg.com (for HTMX CDN).
+#   No 'unsafe-eval': the templates use no hx-on / js: expressions, so htmx
+#   never needs eval and an injected string cannot reach Function()
 # - style-src: Styles from same origin + inline (required for Tailwind)
 # - img-src: Images from any source (for user-provided content)
 # - font-src: Fonts from same origin
@@ -19,7 +21,7 @@ from starlette.types import ASGIApp
 # - form-action 'self': Forms only to same origin
 DEFAULT_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com; "
+    "script-src 'self' 'unsafe-inline' https://unpkg.com; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src *; "
     "font-src 'self'; "

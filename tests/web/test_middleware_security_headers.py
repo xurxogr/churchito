@@ -92,3 +92,9 @@ class TestSecurityHeadersMiddleware:
         response = app_with_security_headers.get("/")
         csp = response.headers.get("Content-Security-Policy", "")
         assert "frame-ancestors 'none'" in csp
+
+    def test_csp_forbids_eval(self, app_with_security_headers: TestClient) -> None:
+        """An injected string must never reach eval/Function via the CSP."""
+        response = app_with_security_headers.get("/")
+        csp = response.headers.get("Content-Security-Policy", "")
+        assert "'unsafe-eval'" not in csp

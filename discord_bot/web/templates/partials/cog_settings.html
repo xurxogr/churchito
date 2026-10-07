@@ -392,16 +392,16 @@
 
                         function updatePreview() {
                             let text = textarea.value.trim().replace(/[\u200B\u200C\u200D\uFEFF\u2060]/g, '');
-                            text = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                            text = escapeHtml(text);
                             text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>');
                             text = text.replace(/~~(.+?)~~/g, '<del>$1</del>').replace(/__(.+?)__/g, '<u>$1</u>');
-                            text = text.replace(/&lt;#(\d+)&gt;/g, (m, id) => `<span class="discord-mention discord-channel">#${channelMap[id] || 'channel'}</span>`);
-                            text = text.replace(/&lt;@&amp;(\d+)&gt;/g, (m, id) => `<span class="discord-mention discord-role">@${roleMap[id] || 'role'}</span>`);
+                            text = text.replace(/&lt;#(\d+)&gt;/g, (m, id) => `<span class="discord-mention discord-channel">#${escapeHtml(channelMap[id] || 'channel')}</span>`);
+                            text = text.replace(/&lt;@&amp;(\d+)&gt;/g, (m, id) => `<span class="discord-mention discord-role">@${escapeHtml(roleMap[id] || 'role')}</span>`);
                             text = text.replace(/&lt;@!?(\d+)&gt;/g, () => `<span class="discord-mention discord-user">@user</span>`);
                             text = text.replace(/&lt;(a?):(\w+):(\d+)&gt;/g, (m, a, n, id) => `<img class="discord-emoji" src="https://cdn.discordapp.com/emojis/${id}.${a?'gif':'png'}" alt=":${n}:">`);
                             text = text.replace(/:([a-z0-9_]+):/gi, (m, n) => emojiMap[n.toLowerCase()] || m);
-                            text = text.replace(/\{server_name\}/gi, `<span class="discord-placeholder">${guildName}</span>`);
-                            text = text.replace(/\{server\}/gi, `<span class="discord-placeholder">${guildName}</span>`);
+                            text = text.replace(/\{server_name\}/gi, `<span class="discord-placeholder">${escapeHtml(guildName)}</span>`);
+                            text = text.replace(/\{server\}/gi, `<span class="discord-placeholder">${escapeHtml(guildName)}</span>`);
                             text = text.replace(/(https?:\/\/[^\s<]+\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s<]*)?)/gi, '<br><img class="discord-embed-image" src="$1" alt="Image"><br>');
                             text = text.replace(/\n/g, '<br>');
                             content.innerHTML = text;
@@ -1304,7 +1304,7 @@ function addTableRow(optionKey) {
             select.setAttribute('data-col', col.key);
             select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
             select.innerHTML = '<option value="">-- Select --</option>' +
-                availableRoles.map(r => `<option value="${r.id}">@${r.name}</option>`).join('');
+                availableRoles.map(r => `<option value="${escapeHtml(r.id)}">@${escapeHtml(r.name)}</option>`).join('');
             td.appendChild(select);
         } else if (col.type === 'channel') {
             const select = document.createElement('select');
@@ -1312,14 +1312,14 @@ function addTableRow(optionKey) {
             select.setAttribute('data-col', col.key);
             select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
             select.innerHTML = '<option value="">-- Select --</option>' +
-                channels.map(c => `<option value="${c.id}">#${c.name}</option>`).join('');
+                channels.map(c => `<option value="${escapeHtml(c.id)}">#${escapeHtml(c.name)}</option>`).join('');
             td.appendChild(select);
         } else if (col.type === 'choice' && col.choices) {
             const select = document.createElement('select');
             select.className = 'select select-sm';
             select.setAttribute('data-col', col.key);
             select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
-            select.innerHTML = col.choices.map(c => `<option value="${c[1]}">${c[0]}</option>`).join('');
+            select.innerHTML = col.choices.map(c => `<option value="${escapeHtml(c[1])}">${escapeHtml(c[0])}</option>`).join('');
             td.appendChild(select);
         } else if (col.type === 'boolean') {
             const input = document.createElement('input');
@@ -2027,12 +2027,7 @@ function formatDiscordText(text, allowAnsiColors = true) {
     return html;
 }
 
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
+// escapeHtml comes from /static/js/escape.js (loaded by base.html)
 
 // Initialize all embed previews
 // Call immediately since this script runs after the DOM elements are created
