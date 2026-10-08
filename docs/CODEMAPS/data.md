@@ -299,8 +299,8 @@ class PurgeUserResult(Base):
 class Stockpile(Base):
     __tablename__ = "stockpiles"
     __table_args__ = (
-        Index("ix_stockpile_guild_id", "guild_id"),
         Index("ix_stockpile_hex_city", "guild_id", "hex_key", "city"),
+        UniqueConstraint("guild_id", "hex_key", "city", "name", name="uq_stockpile_location_name"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -434,8 +434,8 @@ alembic downgrade -1
 | `ix_verification_status` | List by status across guilds | screenshot/expiry timers |
 | `ix_purge_guild_id` | Find purge records per guild | Purge commands |
 | `ix_purge_status` | Find pending/authorized purges | Vote checking |
-| `ix_stockpile_guild_id` | List all stockpiles for guild | /stockpile_show command |
-| `ix_stockpile_hex_city` | Find by location | Location-based queries |
+| `ix_stockpile_hex_city` | Find by location; its leading column also serves per-guild listings | /stockpile_show, location queries |
+| `uq_stockpile_location_name` | Unique (guild, hex, city, name); also serves name lookups | add/edit/delete commands |
 
 ---
 

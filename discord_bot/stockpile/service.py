@@ -183,22 +183,18 @@ class StockpileService:
             name (str): Stockpile name
 
         Returns:
-            Stockpile | None: Oldest matching stockpile, or None if not found
+            Stockpile | None: Matching stockpile, or None if not found
         """
-        # (guild, hex, city, name) has no unique constraint and legacy data may
-        # hold duplicates: return the oldest instead of raising MultipleResultsFound
+        # (guild, hex, city, name) is unique (uq_stockpile_location_name)
         result = await self._session.execute(
-            select(Stockpile)
-            .where(
+            select(Stockpile).where(
                 Stockpile.guild_id == guild_id,
                 Stockpile.hex_key == hex_key,
                 Stockpile.city == city,
                 Stockpile.name == name,
             )
-            .order_by(Stockpile.id)
-            .limit(1)
         )
-        return result.scalars().first()
+        return result.scalar_one_or_none()
 
     async def get_by_guild_and_name(
         self,

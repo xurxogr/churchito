@@ -9,10 +9,14 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from discord_bot.common.core import AppSettings
 
-# Import all models so Alembic detects them
+# Import every mapped model so autogenerate and `alembic check` see the whole
+# schema; a cog model missing here shows up as a bogus "drop table" diff
+# (tests/test_migrations.py guards this)
 from discord_bot.common.models import Guild, GuildCogEnabled, GuildConfig  # noqa: F401
 from discord_bot.common.models.base import Base
-from discord_bot.purge.models import PurgeRecord  # noqa: F401
+from discord_bot.purge.models import PurgeRecord, PurgeUserResult  # noqa: F401
+from discord_bot.roles.models import ReactionPanel  # noqa: F401
+from discord_bot.stockpile.models import Stockpile  # noqa: F401
 from discord_bot.verification.models import VerificationRequest  # noqa: F401
 
 # this is the Alembic Config object, which provides

@@ -1,6 +1,8 @@
 """Tests for StockpileService."""
 
+import pytest
 from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.stockpile.models import Stockpile
@@ -121,13 +123,13 @@ class TestStockpileService:
         )
         assert result is None
 
-    async def test_get_by_location_and_name_returns_oldest_duplicate(
+    async def test_same_name_at_one_location_is_rejected_by_the_database(
         self, test_session: AsyncSession
     ) -> None:
-        """Duplicated legacy rows at one location resolve to the oldest instead of raising."""
+        """The unique constraint backs the in-code duplicate check against races."""
         service = StockpileService(test_session)
 
-        first = await service.create(
+        await service.create(
             guild_id=123,
             hex_key="AcrithiaHex",
             city="Patridia",
@@ -137,25 +139,18 @@ class TestStockpileService:
             created_by=456,
             guild_name="Test Guild",
         )
-        await service.create(
-            guild_id=123,
-            hex_key="AcrithiaHex",
-            city="Patridia",
-            name="Dupe",
-            code="222222",
-            view_roles=[],
-            created_by=456,
-            guild_name="Test Guild",
-        )
 
-        found = await service.get_by_location_and_name(
-            guild_id=123,
-            hex_key="AcrithiaHex",
-            city="Patridia",
-            name="Dupe",
-        )
-        assert found is not None
-        assert found.id == first.id
+        with pytest.raises(IntegrityError):
+            await service.create(
+                guild_id=123,
+                hex_key="AcrithiaHex",
+                city="Patridia",
+                name="Dupe",
+                code="222222",
+                view_roles=[],
+                created_by=456,
+                guild_name="Test Guild",
+            )
 
     async def test_get_by_guild_and_name_returns_oldest_duplicate(
         self, test_session: AsyncSession

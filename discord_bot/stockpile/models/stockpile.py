@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from nanoid import generate
-from sqlalchemy import JSON, BigInteger, DateTime, Index, String
+from sqlalchemy import JSON, BigInteger, DateTime, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from discord_bot.common.models import Base
@@ -37,9 +37,12 @@ class Stockpile(Base):
     """
 
     __tablename__ = "stockpiles"
-    # (guild_id) lookups are served by the leading column of this composite
-    # index; (guild_id, hex_key, city, name) by the unique constraint below
-    __table_args__ = (Index("ix_stockpile_hex_city", "guild_id", "hex_key", "city"),)
+    # (guild_id) lookups are served by the leading column of the composite
+    # index; (guild_id, hex_key, city, name) by the unique constraint
+    __table_args__ = (
+        Index("ix_stockpile_hex_city", "guild_id", "hex_key", "city"),
+        UniqueConstraint("guild_id", "hex_key", "city", "name", name="uq_stockpile_location_name"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     public_id: Mapped[str] = mapped_column(
