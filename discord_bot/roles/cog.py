@@ -1,7 +1,12 @@
-"""Reaction roles cog for self-assignable roles."""
+"""Reaction roles cog for self-assignable roles.
+
+The cog owns the per-guild command registration, the event listeners and the
+caches; the work is done by the ``reactions``, ``notifications``,
+``autocomplete`` and ``handlers`` modules, which receive the cog through the
+``RolesCogHandlers`` protocol.
+"""
 
 import logging
-import re
 from typing import Any, override
 
 import discord
@@ -11,27 +16,12 @@ from discord.ext import commands
 from discord_bot.bot import DiscordBot
 from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.services.config_schema_service import get_config_schema_service
-from discord_bot.common.utils import (
-    KeyedLocks,
-    TTLCache,
-    choose_command_name,
-    delete_message,
-    find_unassignable_roles,
-    has_any_of_roles,
-    utc_timestamp,
-)
+from discord_bot.common.utils import KeyedLocks, TTLCache, choose_command_name
+from discord_bot.roles import autocomplete, emoji, notifications, reactions
 from discord_bot.roles.config import COG_NAME, ROLES_CONFIG_SCHEMA
 from discord_bot.roles.enums import ConfigKey
-from discord_bot.roles.formatters import (
-    build_panel_embed,
-    build_panel_placeholder_data,
-    build_role_change_placeholder_data,
-    format_emoji_display,
-    format_mappings_display,
-    format_message,
-)
-from discord_bot.roles.models import MAX_ROLE_MAPPINGS, PanelType, ReactionPanel
-from discord_bot.roles.service import ReactionRolesService, panel_name_locks, panel_post_locks
+from discord_bot.roles.handlers import mappings, panels, posting
+from discord_bot.roles.models import ReactionPanel
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +43,7 @@ class RolesCog(GuildCommandCog):
         """Initialize the roles cog.
 
         Args:
-            bot: Bot instance
+            bot (DiscordBot): Bot instance.
         """
         super().__init__(bot=bot, cog_name=COG_NAME, label="roles")
         # User locks to prevent race conditions
@@ -70,7 +60,7 @@ class RolesCog(GuildCommandCog):
         the web dashboard) so reactions on it are recognized immediately.
 
         Args:
-            guild_id (int): Guild whose panels changed
+            guild_id (int): Guild whose panels changed.
         """
         self._panel_messages_cache.invalidate(guild_id)
 
@@ -239,8 +229,6 @@ class RolesCog(GuildCommandCog):
         ) -> None:
             await self._handle_info(interaction, panel)
 
-    # ===== LIFECYCLE =====
-
     # ===== EVENT LISTENERS =====
 
     @override
@@ -259,16 +247,12 @@ class RolesCog(GuildCommandCog):
         """Handle reaction add events.
 
         Args:
-            payload: Raw reaction event payload
+            payload (discord.RawReactionActionEvent): Raw reaction event payload.
         """
-        # Skip bot reactions
         if self.bot.user and payload.user_id == self.bot.user.id:
             return
-
-        # Skip DMs
         if not payload.guild_id:
             return
-
         await self._handle_reaction(payload, is_add=True)
 
     @commands.Cog.listener()
@@ -276,73 +260,24 @@ class RolesCog(GuildCommandCog):
         """Handle reaction remove events.
 
         Args:
-            payload: Raw reaction event payload
+            payload (discord.RawReactionActionEvent): Raw reaction event payload.
         """
-        # Skip bot reactions
         if self.bot.user and payload.user_id == self.bot.user.id:
             return
-
-        # Skip DMs
         if not payload.guild_id:
             return
-
         await self._handle_reaction(payload, is_add=False)
 
+    # ===== REACTIONS (see roles.reactions) =====
+
     async def _handle_reaction(self, payload: discord.RawReactionActionEvent, is_add: bool) -> None:
-        """Process a reaction event.
+        """Process a reaction event on a posted panel.
 
         Args:
-            payload: Raw reaction event payload
-            is_add: True if reaction added, False if removed
+            payload (discord.RawReactionActionEvent): Raw reaction event payload.
+            is_add (bool): True if the reaction was added, False if removed.
         """
-        if not payload.guild_id:
-            return
-
-        guild = self.bot.get_guild(payload.guild_id)
-        if not guild:
-            return
-
-        # Check if cog is enabled (cached: this runs for every reaction in the guild)
-        if not await self._is_cog_enabled(guild.id):
-            return
-
-        # Skip messages that are not posted panels without touching the database
-        panel_messages = await self._get_panel_messages_cached(guild.id)
-        if (payload.channel_id, payload.message_id) not in panel_messages:
-            return
-
-        # Acquire user lock to prevent race conditions
-        async with self._user_locks.acquire(payload.user_id):
-            await self._process_reaction(payload, guild, is_add)
-
-    async def _get_panel_messages_cached(self, guild_id: int) -> frozenset[tuple[int, int]]:
-        """Get the (channel_id, message_id) pairs of posted panels, cached per guild.
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            frozenset[tuple[int, int]]: Locations of posted panel messages
-        """
-        return await self._panel_messages_cache.get_or_load(
-            key=guild_id, loader=lambda: self._load_panel_messages(guild_id)
-        )
-
-    async def _load_panel_messages(self, guild_id: int) -> frozenset[tuple[int, int]]:
-        """Load the locations of all posted panels for a guild from the database.
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            frozenset[tuple[int, int]]: (channel_id, message_id) of posted panels
-        """
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-            panels = await service.get_all_for_guild(guild_id)
-        return frozenset(
-            (panel.channel_id, panel.message_id) for panel in panels if panel.message_id
-        )
+        await reactions.handle_reaction(cog=self, payload=payload, is_add=is_add)
 
     async def _process_reaction(
         self,
@@ -350,111 +285,14 @@ class RolesCog(GuildCommandCog):
         guild: discord.Guild,
         is_add: bool,
     ) -> None:
-        """Process a reaction after acquiring lock.
+        """Apply a reaction on a posted panel, under the user lock.
 
         Args:
-            payload: Raw reaction event payload
-            guild: Discord guild
-            is_add: True if reaction added, False if removed
+            payload (discord.RawReactionActionEvent): Raw reaction event payload.
+            guild (discord.Guild): Discord guild.
+            is_add (bool): True if the reaction was added, False if removed.
         """
-        # Lookup panel by message; the session closes before any Discord
-        # call so a slow API round-trip never holds a database connection
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-            panel = await service.get_by_message_id(
-                guild_id=guild.id,
-                channel_id=payload.channel_id,
-                message_id=payload.message_id,
-            )
-
-            if not panel:
-                return
-
-        # Get member: reaction adds carry it in the payload, so an
-        # uncached member only costs an API fetch on removals
-        member = guild.get_member(payload.user_id) or payload.member
-        if not member:
-            try:
-                member = await guild.fetch_member(payload.user_id)
-            except discord.NotFound:
-                return
-
-        # Check required roles
-        member_role_ids = [r.id for r in member.roles]
-        if not panel.has_required_role(member_role_ids):
-            # Remove the reaction if added
-            if is_add:
-                await self._remove_user_reaction(
-                    guild,
-                    payload.channel_id,
-                    payload.message_id,
-                    payload.emoji,
-                    payload.user_id,
-                )
-                # Send DM if configured
-                if panel.dm_on_missing_role:
-                    await self._send_missing_role_dm(panel, guild, member)
-            return
-
-        # Parse emoji
-        emoji_str = str(payload.emoji.name)
-        emoji_id = payload.emoji.id if payload.emoji.is_custom_emoji() else None
-
-        # Find mapping
-        mapping = panel.find_mapping_by_emoji(emoji_str, emoji_id)
-        if not mapping:
-            # Invalid reaction - remove it
-            if is_add:
-                await self._remove_user_reaction(
-                    guild,
-                    payload.channel_id,
-                    payload.message_id,
-                    payload.emoji,
-                    payload.user_id,
-                )
-            return
-
-        role_id_raw = mapping.get("role_id")
-        if not role_id_raw:
-            logger.warning(f"[{guild.name}] No role_id in mapping for panel {panel.name}")
-            return
-
-        # Ensure role_id is an integer (may come as string from JSON)
-        role_id = int(role_id_raw)
-        role = guild.get_role(role_id)
-        if not role:
-            logger.warning(f"[{guild.name}] Role {role_id} not found for panel {panel.name}")
-            return
-
-        config = await self._get_config(guild.id)
-
-        # Handle based on panel type
-        if panel.panel_type == PanelType.TOGGLE:
-            await self._handle_toggle(panel, guild, member, role, is_add, config)
-        elif panel.panel_type == PanelType.EXCLUSIVE:
-            await self._handle_exclusive(
-                panel,
-                guild,
-                member,
-                role,
-                is_add,
-                config,
-                payload.channel_id,
-                payload.message_id,
-            )
-        elif panel.panel_type == PanelType.VERIFY:
-            await self._handle_verify(
-                panel,
-                guild,
-                member,
-                role,
-                is_add,
-                config,
-                payload.channel_id,
-                payload.message_id,
-                payload.emoji,
-                payload.user_id,
-            )
+        await reactions.process_reaction(cog=self, payload=payload, guild=guild, is_add=is_add)
 
     async def _handle_toggle(
         self,
@@ -465,31 +303,19 @@ class RolesCog(GuildCommandCog):
         is_add: bool,
         config: dict[str, Any],
     ) -> None:
-        """Handle toggle panel type - add on react, remove on unreact.
+        """Handle a toggle panel: add the role on react, remove it on unreact.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member who reacted
-            role: Role to add/remove
-            is_add: True if reaction added
-            config: Cog config
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member who reacted.
+            role (discord.Role): Role to add or remove.
+            is_add (bool): True if the reaction was added.
+            config (dict[str, Any]): Cog configuration.
         """
-        try:
-            if is_add:
-                if role not in member.roles:
-                    await member.add_roles(role, reason=f"Reaction role panel: {panel.name}")
-                    await self._on_role_added(panel, guild, member, role, config)
-            else:
-                if role in member.roles:
-                    await member.remove_roles(role, reason=f"Reaction role panel: {panel.name}")
-                    await self._on_role_removed(panel, guild, member, role, config)
-        except discord.Forbidden:
-            logger.warning(
-                f"[{guild.name}] Cannot modify role {role.name} - insufficient permissions"
-            )
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error handling toggle: {e}")
+        await reactions.handle_toggle(
+            panel=panel, guild=guild, member=member, role=role, is_add=is_add, config=config
+        )
 
     async def _handle_exclusive(
         self,
@@ -502,88 +328,28 @@ class RolesCog(GuildCommandCog):
         channel_id: int,
         message_id: int,
     ) -> None:
-        """Handle exclusive panel type - only one role allowed.
+        """Handle an exclusive panel: a member holds at most one of its roles.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member who reacted
-            role: Role to add
-            is_add: True if reaction added
-            config: Cog config
-            channel_id: Channel ID
-            message_id: Message ID
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member who reacted.
+            role (discord.Role): Role to add.
+            is_add (bool): True if the reaction was added.
+            config (dict[str, Any]): Cog configuration.
+            channel_id (int): Channel ID.
+            message_id (int): Message ID.
         """
-        panel_roles = panel.get_all_role_ids()
-        member_role_ids = {r.id for r in member.roles}
-        has_panel_role = bool(set(panel_roles) & member_role_ids)
-
-        if not is_add:
-            # On unreact: only remove if user has another role from this panel
-            other_roles = set(panel_roles) & member_role_ids - {role.id}
-
-            if not other_roles:
-                # Can't remove last role in exclusive mode
-                return
-
-            try:
-                await member.remove_roles(role, reason=f"Reaction role panel: {panel.name}")
-                await self._on_role_removed(panel, guild, member, role, config)
-            except discord.Forbidden:
-                logger.warning(f"[{guild.name}] Cannot remove role {role.name}")
-            except discord.HTTPException as e:
-                # Tolerated like in the react branch: an escaping error (e.g.
-                # the role was deleted between the lookup and this call) would
-                # bubble out of the reaction event instead
-                logger.warning(f"[{guild.name}] Could not remove role {role.name}: {e}")
-            return
-
-        # Check if user must have an existing role to switch (exclusive_require_existing)
-        if panel.exclusive_require_existing and not has_panel_role:
-            # User doesn't have any panel role - remove reaction and don't assign
-            for mapping in panel.role_mappings:
-                if mapping.get("role_id") and int(mapping["role_id"]) == role.id:
-                    emoji = self._mapping_to_partial_emoji(mapping)
-                    if emoji:
-                        await self._remove_user_reaction(
-                            guild, channel_id, message_id, emoji, member.id
-                        )
-                    break
-            return
-
-        # On react: remove other panel roles first
-        try:
-            roles_to_remove = []
-            for r in member.roles:
-                if r.id in panel_roles and r.id != role.id:
-                    roles_to_remove.append(r)
-
-            if roles_to_remove:
-                await member.remove_roles(
-                    *roles_to_remove, reason=f"Reaction role panel: {panel.name} (exclusive mode)"
-                )
-                # Remove other reactions
-                for r in roles_to_remove:
-                    # Find emoji for this role
-                    for mapping in panel.role_mappings:
-                        mapping_role_id = mapping.get("role_id")
-                        if mapping_role_id and int(mapping_role_id) == r.id:
-                            emoji = self._mapping_to_partial_emoji(mapping)
-                            if emoji:
-                                await self._remove_user_reaction(
-                                    guild, channel_id, message_id, emoji, member.id
-                                )
-                            break
-
-            # Add the new role
-            if role not in member.roles:
-                await member.add_roles(role, reason=f"Reaction role panel: {panel.name}")
-                await self._on_role_added(panel, guild, member, role, config)
-
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot modify roles for exclusive panel")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error handling exclusive: {e}")
+        await reactions.handle_exclusive(
+            panel=panel,
+            guild=guild,
+            member=member,
+            role=role,
+            is_add=is_add,
+            config=config,
+            channel_id=channel_id,
+            message_id=message_id,
+        )
 
     async def _handle_verify(
         self,
@@ -598,56 +364,54 @@ class RolesCog(GuildCommandCog):
         emoji: discord.PartialEmoji,
         user_id: int,
     ) -> None:
-        """Handle verify panel type - one-time selection, reaction removed after.
+        """Handle a verify panel: one-time selection, the reaction is removed afterwards.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member who reacted
-            role: Role to add
-            is_add: True if reaction added
-            config: Cog config
-            channel_id: Channel ID
-            message_id: Message ID
-            emoji: Emoji used
-            user_id: User ID
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member who reacted.
+            role (discord.Role): Role to add.
+            is_add (bool): True if the reaction was added.
+            config (dict[str, Any]): Cog configuration.
+            channel_id (int): Channel ID.
+            message_id (int): Message ID.
+            emoji (discord.PartialEmoji): Emoji used.
+            user_id (int): User ID.
         """
-        if not is_add:
-            # Ignore reaction remove for verify panels (we remove it ourselves)
-            return
-
-        try:
-            # Add role
-            if role not in member.roles:
-                await member.add_roles(role, reason=f"Reaction role panel: {panel.name} (verify)")
-                await self._on_role_added(panel, guild, member, role, config)
-
-            # Remove the reaction (one-time use)
-            await self._remove_user_reaction(guild, channel_id, message_id, emoji, user_id)
-
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot add role {role.name} for verify panel")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error handling verify: {e}")
+        await reactions.handle_verify(
+            panel=panel,
+            guild=guild,
+            member=member,
+            role=role,
+            is_add=is_add,
+            config=config,
+            channel_id=channel_id,
+            message_id=message_id,
+            emoji=emoji,
+            user_id=user_id,
+        )
 
     def _mapping_to_partial_emoji(self, mapping: dict[str, Any]) -> discord.PartialEmoji | None:
-        """Convert a mapping to a PartialEmoji.
+        """Convert a role mapping to the emoji that selects it.
 
         Args:
-            mapping: Role mapping dict
+            mapping (dict[str, Any]): Role mapping dict.
 
         Returns:
-            PartialEmoji or None
+            discord.PartialEmoji | None: The emoji, or None when the mapping has none.
         """
-        emoji_str = mapping.get("emoji")
-        emoji_id = mapping.get("emoji_id")
+        return emoji.mapping_to_partial_emoji(mapping)
 
-        if not emoji_str:
-            return None
+    def _parse_emoji(self, emoji_input: str) -> tuple[str, int | None]:
+        """Parse an emoji input string.
 
-        if emoji_id:
-            return discord.PartialEmoji(name=emoji_str, id=emoji_id)
-        return discord.PartialEmoji(name=emoji_str)
+        Args:
+            emoji_input (str): Emoji string (unicode or <:name:id>).
+
+        Returns:
+            tuple[str, int | None]: (emoji_name, emoji_id or None).
+        """
+        return emoji.parse_emoji(emoji_input)
 
     async def _remove_user_reaction(
         self,
@@ -660,27 +424,21 @@ class RolesCog(GuildCommandCog):
         """Remove a user's reaction from a message.
 
         Args:
-            guild: Discord guild
-            channel_id: Channel ID
-            message_id: Message ID
-            emoji: Emoji to remove
-            user_id: User whose reaction to remove
+            guild (discord.Guild): Discord guild.
+            channel_id (int): Channel ID.
+            message_id (int): Message ID.
+            emoji (discord.PartialEmoji): Emoji to remove.
+            user_id (int): User whose reaction to remove.
         """
-        try:
-            channel = guild.get_channel(channel_id)
-            if not isinstance(channel, discord.TextChannel):
-                return
+        await reactions.remove_user_reaction(
+            guild=guild,
+            channel_id=channel_id,
+            message_id=message_id,
+            emoji=emoji,
+            user_id=user_id,
+        )
 
-            # One request instead of fetch + remove, and a Snowflake is enough
-            # for the removal, so an uncached member no longer skips it
-            partial_message = channel.get_partial_message(message_id)
-            await partial_message.remove_reaction(emoji, discord.Object(id=user_id))
-        except discord.Forbidden:
-            logger.debug(f"[{guild.name}] Cannot remove reaction - no permission")
-        except discord.NotFound:
-            pass
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error removing reaction: {e}")
+    # ===== NOTIFICATIONS (see roles.notifications) =====
 
     async def _on_role_added(
         self,
@@ -690,46 +448,18 @@ class RolesCog(GuildCommandCog):
         role: discord.Role,
         config: dict[str, Any],
     ) -> None:
-        """Handle role added event - send notifications.
+        """Notify a role gained through a panel.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member who gained role
-            role: Role added
-            config: Cog config
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member who gained the role.
+            role (discord.Role): Role added.
+            config (dict[str, Any]): Cog configuration.
         """
-        # Send user DM if configured
-        if panel.dm_on_role_change:
-            dm_template = config.get(ConfigKey.DM_ROLE_ADDED_MSG)
-            if dm_template:
-                data = build_role_change_placeholder_data(
-                    panel=panel, guild=guild, user=member, role=role
-                )
-                msg = format_message(dm_template, **data)
-                try:
-                    await member.send(msg)
-                except discord.Forbidden:
-                    pass
-                except discord.HTTPException as e:
-                    # Best effort: an undeliverable or over-limit DM must not
-                    # skip the audit notification below
-                    logger.warning(
-                        f"[{guild.name}] Could not DM role-added notice to "
-                        f"{member.display_name}: {e}"
-                    )
-
-        # Send audit notification if configured
-        if config.get(ConfigKey.AUDIT_USER_ROLE_ADD):
-            audit_channel_id = config.get(ConfigKey.AUDIT_CHANNEL)
-            if audit_channel_id:
-                template = config.get(ConfigKey.AUDIT_USER_ROLE_ADD_MSG)
-                if template:
-                    data = build_role_change_placeholder_data(
-                        panel=panel, guild=guild, user=member, role=role
-                    )
-                    msg = format_message(template, **data)
-                    await self._send_audit_message(guild, audit_channel_id, msg)
+        await notifications.on_role_added(
+            panel=panel, guild=guild, member=member, role=role, config=config
+        )
 
     async def _on_role_removed(
         self,
@@ -739,46 +469,18 @@ class RolesCog(GuildCommandCog):
         role: discord.Role,
         config: dict[str, Any],
     ) -> None:
-        """Handle role removed event - send notifications.
+        """Notify a role lost through a panel.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member who lost role
-            role: Role removed
-            config: Cog config
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member who lost the role.
+            role (discord.Role): Role removed.
+            config (dict[str, Any]): Cog configuration.
         """
-        # Send user DM if configured
-        if panel.dm_on_role_change:
-            dm_template = config.get(ConfigKey.DM_ROLE_REMOVED_MSG)
-            if dm_template:
-                data = build_role_change_placeholder_data(
-                    panel=panel, guild=guild, user=member, role=role
-                )
-                msg = format_message(dm_template, **data)
-                try:
-                    await member.send(msg)
-                except discord.Forbidden:
-                    pass
-                except discord.HTTPException as e:
-                    # Best effort: an undeliverable or over-limit DM must not
-                    # skip the audit notification below
-                    logger.warning(
-                        f"[{guild.name}] Could not DM role-removed notice to "
-                        f"{member.display_name}: {e}"
-                    )
-
-        # Send audit notification if configured
-        if config.get(ConfigKey.AUDIT_USER_ROLE_REMOVE):
-            audit_channel_id = config.get(ConfigKey.AUDIT_CHANNEL)
-            if audit_channel_id:
-                template = config.get(ConfigKey.AUDIT_USER_ROLE_REMOVE_MSG)
-                if template:
-                    data = build_role_change_placeholder_data(
-                        panel=panel, guild=guild, user=member, role=role
-                    )
-                    msg = format_message(template, **data)
-                    await self._send_audit_message(guild, audit_channel_id, msg)
+        await notifications.on_role_removed(
+            panel=panel, guild=guild, member=member, role=role, config=config
+        )
 
     async def _send_missing_role_dm(
         self,
@@ -786,30 +488,14 @@ class RolesCog(GuildCommandCog):
         guild: discord.Guild,
         member: discord.Member,
     ) -> None:
-        """Send DM when user lacks required role.
+        """DM a member who reacted without the panel's required role.
 
         Args:
-            panel: Reaction panel
-            guild: Discord guild
-            member: Member to DM
+            panel (ReactionPanel): Reaction panel.
+            guild (discord.Guild): Discord guild.
+            member (discord.Member): Member to DM.
         """
-        config = await self._get_config(guild.id)
-        dm_template = config.get(ConfigKey.DM_MISSING_ROLE_MSG)
-        if not dm_template:
-            return
-
-        data = build_panel_placeholder_data(panel=panel, guild=guild, user=member)
-        msg = format_message(dm_template, **data)
-        try:
-            await member.send(msg)
-        except discord.Forbidden:
-            pass
-        except discord.HTTPException as e:
-            # Best effort: an undeliverable or over-limit DM (the template is
-            # admin-configured) must not escape the reaction event
-            logger.warning(
-                f"[{guild.name}] Could not DM missing-role notice to {member.display_name}: {e}"
-            )
+        await notifications.send_missing_role_dm(cog=self, panel=panel, guild=guild, member=member)
 
     async def _send_audit_message(
         self,
@@ -820,48 +506,11 @@ class RolesCog(GuildCommandCog):
         """Send a message to the audit channel.
 
         Args:
-            guild: Discord guild
-            channel_id: Audit channel ID
-            message: Message to send
+            guild (discord.Guild): Discord guild.
+            channel_id (int): Audit channel ID.
+            message (str): Message to send.
         """
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
-            return
-        try:
-            await channel.send(message)
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot send to audit channel")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error sending audit message: {e}")
-
-    async def _send_panel_edited_audit(
-        self,
-        guild: discord.Guild,
-        config: dict[str, Any],
-        panel: ReactionPanel,
-        member: discord.Member,
-    ) -> None:
-        """Send the panel-edited audit notification if configured.
-
-        Args:
-            guild: Discord guild
-            config: Cog configuration values
-            panel: Panel that was edited
-            member: Member who edited the panel
-        """
-        if not config.get(ConfigKey.AUDIT_PANEL_EDITED):
-            return
-        audit_channel_id = config.get(ConfigKey.AUDIT_CHANNEL)
-        if not audit_channel_id:
-            return
-        template = config.get(ConfigKey.AUDIT_PANEL_EDITED_MSG)
-        if not template:
-            return
-        data = build_panel_placeholder_data(panel=panel, guild=guild, user=member)
-        msg = format_message(template, **data)
-        await self._send_audit_message(guild, audit_channel_id, msg)
-
-    # ===== CONFIG CHANGE CALLBACKS =====
+        await notifications.send_audit_message(guild=guild, channel_id=channel_id, message=message)
 
     # ===== AUTOCOMPLETE =====
 
@@ -870,31 +519,20 @@ class RolesCog(GuildCommandCog):
         interaction: discord.Interaction,
         current: str,
     ) -> list[app_commands.Choice[str]]:
-        """Autocomplete for panel name.
+        """Suggest the guild's panel names matching the typed text.
 
         Args:
-            interaction: Discord interaction
-            current: Current input value
+            interaction (discord.Interaction): Discord interaction.
+            current (str): Current input value.
 
         Returns:
-            list[app_commands.Choice[str]]: Matching panel choices
+            list[app_commands.Choice[str]]: Matching panel choices.
         """
-        if not interaction.guild:
-            return []
+        return await autocomplete.panel_autocomplete(
+            cog=self, interaction=interaction, current=current
+        )
 
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-            names = await service.get_panel_names(interaction.guild.id)
-
-        current_lower = current.lower()
-        choices = [
-            app_commands.Choice(name=name, value=name)
-            for name in names
-            if current_lower in name.lower()
-        ]
-        return choices[:25]
-
-    # ===== COMMAND HANDLERS =====
+    # ===== COMMAND HANDLERS (see roles.handlers) =====
 
     async def _handle_create(
         self,
@@ -903,85 +541,17 @@ class RolesCog(GuildCommandCog):
         channel: discord.TextChannel,
         panel_type: str,
     ) -> None:
-        """Handle create command.
+        """Create a new reaction role panel.
 
         Args:
-            interaction: Discord interaction
-            name: Panel name
-            channel: Target channel
-            panel_type: Panel type
+            interaction (discord.Interaction): Discord interaction.
+            name (str): Panel name.
+            channel (discord.TextChannel): Target channel.
+            panel_type (str): Panel type value.
         """
-        if not interaction.guild:
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate name length
-        if len(name) > 100:
-            await interaction.response.send_message(
-                "Panel name must be 100 characters or less.",
-                ephemeral=True,
-            )
-            return
-
-        # Serialized per guild: see panel_name_locks
-        async with (
-            panel_name_locks.acquire(interaction.guild.id),
-            self.bot.database.session() as session,
-        ):
-            service = ReactionRolesService(session)
-
-            # Check for duplicate name
-            existing = await service.get_by_name(guild_id=interaction.guild.id, name=name)
-            if existing:
-                await interaction.response.send_message(
-                    f"A panel named **{name}** already exists.",
-                    ephemeral=True,
-                )
-                return
-
-            # Create panel
-            panel = await service.create_panel(
-                guild_id=interaction.guild.id,
-                channel_id=channel.id,
-                name=name,
-                panel_type=PanelType(panel_type),
-                created_by=member.id,
-                guild_name=interaction.guild.name,
-            )
-            await session.commit()
-
-        prefix = config.get(ConfigKey.COMMAND_PREFIX, "roles")
-        await interaction.response.send_message(
-            f"Panel **{name}** created! Use `/{prefix} add_role` to add emoji-role "
-            f"mappings, then `/{prefix} post` to post it to {channel.mention}.",
-            ephemeral=True,
+        await panels.handle_create(
+            cog=self, interaction=interaction, name=name, channel=channel, panel_type=panel_type
         )
-
-        # Send audit notification
-        if config.get(ConfigKey.AUDIT_PANEL_CREATED):
-            audit_channel_id = config.get(ConfigKey.AUDIT_CHANNEL)
-            if audit_channel_id:
-                template = config.get(ConfigKey.AUDIT_PANEL_CREATED_MSG)
-                if template:
-                    data = build_panel_placeholder_data(
-                        panel=panel, guild=interaction.guild, user=member
-                    )
-                    msg = format_message(template, **data)
-                    await self._send_audit_message(interaction.guild, audit_channel_id, msg)
 
     async def _handle_add_role(
         self,
@@ -991,93 +561,22 @@ class RolesCog(GuildCommandCog):
         role: discord.Role,
         display_name: str | None,
     ) -> None:
-        """Handle add_role command.
+        """Add an emoji-role mapping to a panel.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
-            emoji: Emoji string
-            role: Role to add
-            display_name: Optional display name
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
+            emoji (str): Emoji string.
+            role (discord.Role): Role to assign when reacted.
+            display_name (str | None): Optional display name for the option.
         """
-        if not interaction.guild:
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        problems = find_unassignable_roles(guild=interaction.guild, roles=[role], actor=member)
-        if problems:
-            await interaction.response.send_message(
-                "Cannot map this role: " + "; ".join(problems),
-                ephemeral=True,
-            )
-            return
-
-        # Parse emoji
-        emoji_str, emoji_id = self._parse_emoji(emoji)
-
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
-
-            # Check if emoji already exists in mappings
-            existing = panel.find_mapping_by_emoji(emoji_str, emoji_id)
-            if existing:
-                await interaction.response.send_message(
-                    f"Emoji {emoji} is already mapped to a role in this panel.",
-                    ephemeral=True,
-                )
-                return
-
-            # A message holds at most MAX_ROLE_MAPPINGS distinct reactions,
-            # so any mapping beyond that could never be selected (the
-            # dashboard enforces the same limit)
-            if len(panel.role_mappings) >= MAX_ROLE_MAPPINGS:
-                await interaction.response.send_message(
-                    f"This panel already has {MAX_ROLE_MAPPINGS} mappings, the most "
-                    "reactions Discord allows on a message. Remove one first.",
-                    ephemeral=True,
-                )
-                return
-
-            await service.add_mapping(
-                panel_id=panel.id,
-                emoji=emoji_str,
-                emoji_id=emoji_id,
-                role_id=role.id,
-                display_name=display_name,
-                guild_name=interaction.guild.name,
-            )
-            await session.commit()
-
-        emoji_display = format_emoji_display(emoji=emoji_str, emoji_id=emoji_id)
-        await interaction.response.send_message(
-            f"Added mapping: {emoji_display} -> {role.mention}",
-            ephemeral=True,
-        )
-
-        await self._send_panel_edited_audit(
-            guild=interaction.guild, config=config, panel=panel, member=member
+        await mappings.handle_add_role(
+            cog=self,
+            interaction=interaction,
+            panel_name=panel_name,
+            emoji=emoji,
+            role=role,
+            display_name=display_name,
         )
 
     async def _handle_remove_role(
@@ -1086,517 +585,67 @@ class RolesCog(GuildCommandCog):
         panel_name: str,
         emoji: str,
     ) -> None:
-        """Handle remove_role command.
+        """Remove an emoji-role mapping from a panel.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
-            emoji: Emoji to remove
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
+            emoji (str): Emoji to remove.
         """
-        if not interaction.guild:
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Parse emoji
-        emoji_str, emoji_id = self._parse_emoji(emoji)
-
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
-
-            # Check if emoji exists
-            existing = panel.find_mapping_by_emoji(emoji_str, emoji_id)
-            if not existing:
-                await interaction.response.send_message(
-                    f"Emoji {emoji} is not mapped in this panel.",
-                    ephemeral=True,
-                )
-                return
-
-            await service.remove_mapping(
-                panel_id=panel.id,
-                emoji=emoji_str,
-                emoji_id=emoji_id,
-                guild_name=interaction.guild.name,
-            )
-            await session.commit()
-
-        await interaction.response.send_message(
-            f"Removed mapping for {emoji}",
-            ephemeral=True,
+        await mappings.handle_remove_role(
+            cog=self, interaction=interaction, panel_name=panel_name, emoji=emoji
         )
 
-        await self._send_panel_edited_audit(
-            guild=interaction.guild, config=config, panel=panel, member=member
-        )
-
-    async def _handle_post(
-        self,
-        interaction: discord.Interaction,
-        panel_name: str,
-    ) -> None:
-        """Handle post command - post panel to channel.
+    async def _handle_post(self, interaction: discord.Interaction, panel_name: str) -> None:
+        """Post a panel to its configured channel.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
         """
-        if not interaction.guild:
-            return
+        await posting.handle_post(cog=self, interaction=interaction, panel_name=panel_name)
 
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Serialized per guild with the dashboard: see panel_post_locks
-        async with (
-            panel_post_locks.acquire(interaction.guild.id),
-            self.bot.database.session() as session,
-        ):
-            service = ReactionRolesService(session)
-
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
-
-            # Check if already posted
-            if panel.message_id:
-                await interaction.response.send_message(
-                    f"Panel **{panel_name}** is already posted. Use `refresh` to update it.",
-                    ephemeral=True,
-                )
-                return
-
-            # Check if there are mappings
-            if not panel.role_mappings:
-                await interaction.response.send_message(
-                    "Add at least one emoji-role mapping before posting.",
-                    ephemeral=True,
-                )
-                return
-
-            # Get channel
-            channel = interaction.guild.get_channel(panel.channel_id)
-            if not isinstance(channel, discord.TextChannel):
-                await interaction.response.send_message(
-                    "Target channel not found or not a text channel.",
-                    ephemeral=True,
-                )
-                return
-
-            # Defer response as this may take a moment
-            await interaction.response.defer(ephemeral=True)
-
-            # Build and send embed
-            embed = build_panel_embed(panel=panel, guild=interaction.guild)
-
-            try:
-                message = await channel.send(embed=embed)
-
-                # Add reactions
-                for mapping in panel.role_mappings:
-                    emoji = self._mapping_to_partial_emoji(mapping)
-                    if emoji:
-                        try:
-                            await message.add_reaction(emoji)
-                        except discord.HTTPException as e:
-                            guild_name = interaction.guild.name
-                            logger.warning(f"[{guild_name}] Failed to add reaction: {e}")
-
-                # Update panel with message ID
-                await service.set_message_id(
-                    panel_id=panel.id, message_id=message.id, guild_name=interaction.guild.name
-                )
-                await session.commit()
-                self.invalidate_panel_cache(interaction.guild.id)
-
-                await interaction.followup.send(
-                    f"Panel **{panel_name}** posted to {channel.mention}!",
-                    ephemeral=True,
-                )
-
-            except discord.Forbidden:
-                await interaction.followup.send(
-                    "Cannot send message to that channel - check permissions.",
-                    ephemeral=True,
-                )
-            except Exception as e:
-                logger.error(f"[{interaction.guild.name}] Error posting panel: {e}")
-                await interaction.followup.send(
-                    "An error occurred while posting the panel.",
-                    ephemeral=True,
-                )
-
-    async def _handle_refresh(
-        self,
-        interaction: discord.Interaction,
-        panel_name: str,
-    ) -> None:
-        """Handle refresh command - update posted panel.
+    async def _handle_refresh(self, interaction: discord.Interaction, panel_name: str) -> None:
+        """Update the embed and reactions of a posted panel.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
         """
-        if not interaction.guild:
-            return
+        await posting.handle_refresh(cog=self, interaction=interaction, panel_name=panel_name)
 
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Only the lookup needs the database; the session is closed before the
-        # long chain of Discord calls (fetch, edit, one request per reaction)
-        async with self.bot.database.session() as session:
-            panel = await ReactionRolesService(session).get_by_name(
-                guild_id=interaction.guild.id, name=panel_name
-            )
-
-        if not panel:
-            await interaction.response.send_message(
-                config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                ephemeral=True,
-            )
-            return
-
-        if not panel.message_id:
-            await interaction.response.send_message(
-                f"Panel **{panel_name}** is not posted yet. Use `post` first.",
-                ephemeral=True,
-            )
-            return
-
-        # Get channel and message
-        channel = interaction.guild.get_channel(panel.channel_id)
-        if not isinstance(channel, discord.TextChannel):
-            await interaction.response.send_message(
-                "Target channel not found.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            message = await channel.fetch_message(panel.message_id)
-
-            # Update embed
-            embed = build_panel_embed(panel=panel, guild=interaction.guild)
-            await message.edit(embed=embed)
-
-            # Clear and re-add reactions
-            await message.clear_reactions()
-            for mapping in panel.role_mappings:
-                emoji = self._mapping_to_partial_emoji(mapping)
-                if emoji:
-                    try:
-                        await message.add_reaction(emoji)
-                    except discord.HTTPException as e:
-                        guild_name = interaction.guild.name
-                        logger.warning(f"[{guild_name}] Failed to add reaction: {e}")
-
-            await interaction.followup.send(
-                f"Panel **{panel_name}** refreshed!",
-                ephemeral=True,
-            )
-
-            await self._send_panel_edited_audit(
-                guild=interaction.guild, config=config, panel=panel, member=member
-            )
-
-        except discord.NotFound:
-            # The posted message is gone (deleted by hand or by a purge).
-            # Clear the stale ID before answering: `post` refuses to run
-            # while it is set, so keeping it would lock the panel out of
-            # both commands and force a trip to the dashboard.
-            async with self.bot.database.session() as session:
-                await ReactionRolesService(session).set_message_id(
-                    panel_id=panel.id, message_id=None, guild_name=interaction.guild.name
-                )
-                await session.commit()
-            self.invalidate_panel_cache(interaction.guild.id)
-            await interaction.followup.send(
-                "Panel message not found - it may have been deleted. "
-                "The panel is now unposted; use `post` to create a new one.",
-                ephemeral=True,
-            )
-        except discord.Forbidden:
-            await interaction.followup.send(
-                "Cannot edit that message - check permissions.",
-                ephemeral=True,
-            )
-
-    async def _handle_delete(
-        self,
-        interaction: discord.Interaction,
-        panel_name: str,
-    ) -> None:
-        """Handle delete command.
+    async def _handle_delete(self, interaction: discord.Interaction, panel_name: str) -> None:
+        """Delete a panel and its posted message.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
         """
-        if not interaction.guild:
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check permission
-        manage_roles = config.get(ConfigKey.MANAGE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=manage_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if panel:
-                await service.delete(panel_id=panel.id, guild_name=interaction.guild.name)
-                await session.commit()
-
-        if not panel:
-            await interaction.response.send_message(
-                config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                ephemeral=True,
-            )
-            return
-
-        self.invalidate_panel_cache(interaction.guild.id)
-
-        # The row is gone and the session closed; now remove the posted message
-        # (missing or forbidden is tolerated)
-        if panel.message_id:
-            await delete_message(
-                guild=interaction.guild,
-                channel_id=panel.channel_id,
-                message_id=panel.message_id,
-            )
-
-        await interaction.response.send_message(
-            f"Panel **{panel_name}** deleted.",
-            ephemeral=True,
-        )
-
-        # Send audit notification
-        if config.get(ConfigKey.AUDIT_PANEL_DELETED):
-            audit_channel_id = config.get(ConfigKey.AUDIT_CHANNEL)
-            if audit_channel_id:
-                template = config.get(ConfigKey.AUDIT_PANEL_DELETED_MSG)
-                if template:
-                    msg = format_message(
-                        template,
-                        panel_name=panel_name,
-                        user_mention=member.mention,
-                    )
-                    await self._send_audit_message(interaction.guild, audit_channel_id, msg)
+        await panels.handle_delete(cog=self, interaction=interaction, panel_name=panel_name)
 
     async def _handle_list(self, interaction: discord.Interaction) -> None:
-        """Handle list command.
+        """List the guild's reaction role panels.
 
         Args:
-            interaction: Discord interaction
+            interaction (discord.Interaction): Discord interaction.
         """
-        if not interaction.guild:
-            return
+        await panels.handle_list(cog=self, interaction=interaction)
 
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-            panels = await service.get_all_for_guild(interaction.guild.id)
-
-        if not panels:
-            await interaction.response.send_message(
-                "No reaction role panels found.",
-                ephemeral=True,
-            )
-            return
-
-        embed = discord.Embed(
-            title="Reaction Role Panels",
-            color=discord.Color.blurple(),
-        )
-
-        for panel in panels:
-            channel = interaction.guild.get_channel(panel.channel_id)
-            channel_name = channel.mention if channel else f"<#{panel.channel_id}>"
-            status = "Posted" if panel.message_id else "Not posted"
-            mappings_count = len(panel.role_mappings)
-
-            value_lines = [
-                f"Type: {panel.panel_type}",
-                f"Channel: {channel_name}",
-                f"Mappings: {mappings_count}",
-                f"Status: {status}",
-            ]
-            embed.add_field(
-                name=panel.name,
-                value="\n".join(value_lines),
-                inline=True,
-            )
-
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    async def _handle_info(
-        self,
-        interaction: discord.Interaction,
-        panel_name: str,
-    ) -> None:
-        """Handle info command.
+    async def _handle_info(self, interaction: discord.Interaction, panel_name: str) -> None:
+        """Show the details of a panel.
 
         Args:
-            interaction: Discord interaction
-            panel_name: Panel name
+            interaction (discord.Interaction): Discord interaction.
+            panel_name (str): Panel name.
         """
-        if not interaction.guild:
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
-
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
-
-        channel = interaction.guild.get_channel(panel.channel_id)
-        channel_name = channel.mention if channel else f"<#{panel.channel_id}>"
-
-        creator = interaction.guild.get_member(panel.created_by)
-        creator_str = creator.mention if creator else f"<@{panel.created_by}>"
-
-        embed = discord.Embed(
-            title=f"Panel: {panel.name}",
-            color=discord.Color.blurple(),
-        )
-        embed.add_field(name="Type", value=panel.panel_type, inline=True)
-        embed.add_field(name="Channel", value=channel_name, inline=True)
-        embed.add_field(
-            name="Status",
-            value="Posted" if panel.message_id else "Not posted",
-            inline=True,
-        )
-        embed.add_field(name="Created by", value=creator_str, inline=True)
-        embed.add_field(
-            name="Created at",
-            value=f"<t:{utc_timestamp(panel.created_at)}:R>",
-            inline=True,
-        )
-
-        # DM settings
-        dm_settings = []
-        if panel.dm_on_missing_role:
-            dm_settings.append("Missing role DM")
-        if panel.dm_on_role_change:
-            dm_settings.append("Role change DM")
-        embed.add_field(
-            name="DM Settings",
-            value=", ".join(dm_settings) if dm_settings else "None",
-            inline=True,
-        )
-
-        # Required roles
-        if panel.required_roles:
-            role_mentions = []
-            for role_id in panel.required_roles:
-                role = interaction.guild.get_role(role_id)
-                role_mentions.append(role.mention if role else f"<@&{role_id}>")
-            embed.add_field(
-                name="Required Roles",
-                value=", ".join(role_mentions),
-                inline=False,
-            )
-
-        # Role mappings
-        mappings_display = format_mappings_display(
-            mappings=panel.role_mappings, guild=interaction.guild
-        )
-        embed.add_field(name="Mappings", value=mappings_display, inline=False)
-
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    def _parse_emoji(self, emoji_input: str) -> tuple[str, int | None]:
-        """Parse an emoji input string.
-
-        Args:
-            emoji_input: Emoji string (unicode or <:name:id>)
-
-        Returns:
-            tuple[str, int | None]: (emoji_name, emoji_id or None)
-        """
-        # Check for custom emoji format <:name:id> or <a:name:id>
-        custom_match = re.match(r"<a?:([^:]+):(\d+)>", emoji_input)
-        if custom_match:
-            return custom_match.group(1), int(custom_match.group(2))
-
-        # Unicode emoji
-        return emoji_input.strip(), None
+        await panels.handle_info(cog=self, interaction=interaction, panel_name=panel_name)
 
 
 async def setup(bot: DiscordBot) -> None:
     """Load the roles cog.
 
     Args:
-        bot: Bot instance
+        bot (DiscordBot): Bot instance.
     """
     get_config_schema_service().register_schema(ROLES_CONFIG_SCHEMA)
     await bot.add_cog(RolesCog(bot))
@@ -1607,7 +656,7 @@ async def teardown(bot: DiscordBot) -> None:
     """Unload the roles cog.
 
     Args:
-        bot: Bot instance
+        bot (DiscordBot): Bot instance.
     """
     cog = bot.get_cog("RolesCog")
     if cog and isinstance(cog, RolesCog):

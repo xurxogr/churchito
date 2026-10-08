@@ -438,10 +438,10 @@ Organized into sections:
 
 ---
 
-## Roles Cog (NEW)
+## Roles Cog
 
 **File:** `discord_bot/roles/cog.py`
-**Class:** `RolesCog(commands.Cog)`
+**Class:** `RolesCog(GuildCommandCog)`
 
 ### Commands
 
@@ -463,6 +463,27 @@ Organized into sections:
 | `toggle` | React = add role, unreact = remove role |
 | `exclusive` | Only one role allowed, switching removes previous |
 | `verify` | One-time selection, reaction removed after role assignment |
+
+### Package layout
+
+The cog keeps the per-guild command registration, the listeners, the
+per-user locks and the cache of posted panel messages. The work lives in
+modules that receive the cog through the `RolesCogHandlers` protocol in
+`cog_protocol.py`, so none of them imports the cog back:
+
+| Module | Contents |
+|--------|----------|
+| `reactions.py` | Reaction hot path: `handle_reaction` (enabled + panel-message caches, user lock), `process_reaction`, `handle_toggle` / `handle_exclusive` / `handle_verify`, `remove_user_reaction` |
+| `notifications.py` | Audit channel + DM notifications: `send_audit_message`, `send_configured_audit`, `send_panel_edited_audit`, `on_role_added` / `on_role_removed`, `send_missing_role_dm` |
+| `emoji.py` | `parse_emoji` (`<:name:id>` or unicode), `mapping_to_partial_emoji`, `find_mapping_emoji` |
+| `access.py` | `require_manager`: the permission preamble shared by the management commands |
+| `autocomplete.py` | `panel_autocomplete` for the panel name option |
+| `handlers/panels.py` | `handle_create`, `handle_delete`, `handle_list`, `handle_info` |
+| `handlers/mappings.py` | `handle_add_role`, `handle_remove_role` |
+| `handlers/posting.py` | `handle_post`, `handle_refresh` (a deleted message unposts the panel) |
+
+The cog keeps thin `_handle_*` / `_on_role_*` wrappers that delegate to
+these modules, so tests and the dashboard keep a single entry point.
 
 ### Data Models
 
