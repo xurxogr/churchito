@@ -1,6 +1,7 @@
 """Guild model for storing Discord guild configuration."""
 
 from datetime import UTC, datetime
+from typing import override
 
 from sqlalchemy import BigInteger, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
@@ -27,6 +28,7 @@ class Guild(Base):
         onupdate=lambda: datetime.now(UTC),
     )
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

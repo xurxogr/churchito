@@ -3,8 +3,6 @@
 The screenshot-received update (auto/manual review) lives in ``mod_review``.
 """
 
-from __future__ import annotations
-
 import logging
 from typing import Any
 

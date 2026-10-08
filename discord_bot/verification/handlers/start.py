@@ -1,7 +1,5 @@
 """Verification start: create the request, DM the instructions, notify mods."""
 
-from __future__ import annotations
-
 import logging
 from typing import Any, NamedTuple
 

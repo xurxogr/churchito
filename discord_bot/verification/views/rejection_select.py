@@ -1,5 +1,7 @@
 """Rejection reason selection view."""
 
+from typing import override
+
 import discord
 
 from discord_bot.verification.views.protocols import get_verification_cog
@@ -41,6 +43,7 @@ class ReasonSelect(discord.ui.Select["RejectionReasonView"]):
         self.modal_label = modal_label
         self.modal_placeholder = modal_placeholder
 
+    @override
     async def callback(self, interaction: discord.Interaction[discord.Client]) -> None:
         """Handle rejection reason selection.
 

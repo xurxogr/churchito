@@ -2,6 +2,7 @@
 
 import secrets
 from collections.abc import Awaitable, Callable
+from typing import override
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -57,6 +58,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
     - Form field csrf_token
     """
 
+    @override
     async def dispatch(
         self,
         request: Request,

@@ -1,7 +1,5 @@
 """Service for building configurable embeds with placeholders."""
 
-from __future__ import annotations
-
 import re
 from typing import Any, Final
 

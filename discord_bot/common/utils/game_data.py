@@ -2,17 +2,19 @@
 
 import json
 import logging
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Cache for hex cities data
-_hex_cities_cache: dict[str, Any] | None = None
 
-
+@cache
 def load_hex_cities() -> dict[str, Any]:
     """Load hex cities data from JSON file.
+
+    The file is read once per process; a failed load is not cached, so the
+    next call retries.
 
     Returns:
         dict: Hex cities data with display names and major locations
@@ -20,10 +22,6 @@ def load_hex_cities() -> dict[str, Any]:
     Raises:
         RuntimeError: If the data file cannot be loaded
     """
-    global _hex_cities_cache
-    if _hex_cities_cache is not None:
-        return _hex_cities_cache
-
     data_path = Path(__file__).parent.parent.parent / "data" / "hex_cities.json"
 
     try:
@@ -31,12 +29,12 @@ def load_hex_cities() -> dict[str, Any]:
             raise FileNotFoundError(f"Hex cities data not found at {data_path}")
 
         with open(data_path, encoding="utf-8") as f:
-            _hex_cities_cache = json.load(f)
+            hex_cities = json.load(f)
 
-        if not isinstance(_hex_cities_cache, dict):
+        if not isinstance(hex_cities, dict):
             raise ValueError("Hex cities data must be a dictionary")
 
-        return _hex_cities_cache
+        return hex_cities
     except (FileNotFoundError, json.JSONDecodeError, ValueError) as e:
         logger.error(f"Failed to load hex cities data: {e}")
         raise RuntimeError(f"Failed to load hex cities configuration: {e}") from e

@@ -1,6 +1,7 @@
 """Middleware to add HTTP security headers."""
 
 from collections.abc import Awaitable, Callable
+from typing import override
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -58,6 +59,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.https_only = https_only
 
+    @override
     async def dispatch(
         self,
         request: Request,

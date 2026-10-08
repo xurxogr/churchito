@@ -1,5 +1,7 @@
 """Model for storing cog enabled state per guild."""
 
+from typing import override
+
 from sqlalchemy import BigInteger, Boolean, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +24,7 @@ class GuildCogEnabled(Base):
     cog_name: Mapped[str] = mapped_column(String(100), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

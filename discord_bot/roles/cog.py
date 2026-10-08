@@ -3,7 +3,7 @@
 import logging
 import re
 from contextlib import suppress
-from typing import Any
+from typing import Any, override
 
 import discord
 from discord import app_commands
@@ -280,6 +280,7 @@ class RolesCog(commands.Cog):
 
     # ===== LIFECYCLE =====
 
+    @override
     async def cog_load(self) -> None:
         """Register commands right away when the cog is (re)loaded on a running bot.
 
@@ -290,6 +291,7 @@ class RolesCog(commands.Cog):
         if self.bot.is_ready():
             await self._start()
 
+    @override
     async def cog_unload(self) -> None:
         """Drop this instance's commands from the tree so a reloaded cog can register them.
 

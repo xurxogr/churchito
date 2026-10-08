@@ -1,5 +1,7 @@
 """Rejection reason modal."""
 
+from typing import override
+
 import discord
 
 from discord_bot.verification.views.protocols import get_verification_cog
@@ -35,6 +37,7 @@ class RejectionReasonModal(discord.ui.Modal):
         )
         self.add_item(self.reason)
 
+    @override
     async def on_submit(self, interaction: discord.Interaction[discord.Client]) -> None:
         """Process modal submission.
 

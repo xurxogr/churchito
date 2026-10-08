@@ -4,8 +4,6 @@ Loads the authorized record, runs the phases from ``purge.phases`` and
 publishes the outcome. Database access is split into short sessions.
 """
 
-from __future__ import annotations
-
 import logging
 from collections.abc import MutableSequence
 from typing import Any

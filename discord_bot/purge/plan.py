@@ -4,8 +4,6 @@
 ``PurgeStats`` holds the counters produced by the execution phases.
 """
 
-from __future__ import annotations
-
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict

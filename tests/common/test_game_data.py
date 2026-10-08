@@ -46,25 +46,15 @@ class TestLoadHexCities:
 
     def test_raises_on_missing_file(self) -> None:
         """Test that raises RuntimeError when file is missing."""
-        import discord_bot.common.utils.game_data as game_data_module
-
-        # Clear cache
-        original_cache = game_data_module._hex_cities_cache
-        game_data_module._hex_cities_cache = None
+        load_hex_cities.cache_clear()
 
         with patch.object(Path, "exists", return_value=False):
             with pytest.raises(RuntimeError, match="Failed to load hex cities"):
                 load_hex_cities()
 
-        # Restore cache
-        game_data_module._hex_cities_cache = original_cache
-
     def test_raises_on_invalid_json(self) -> None:
         """Test that raises RuntimeError when JSON is invalid."""
-        import discord_bot.common.utils.game_data as game_data_module
-
-        original_cache = game_data_module._hex_cities_cache
-        game_data_module._hex_cities_cache = None
+        load_hex_cities.cache_clear()
 
         with patch.object(Path, "exists", return_value=True):
             with patch("builtins.open", MagicMock()):
@@ -72,22 +62,15 @@ class TestLoadHexCities:
                     with pytest.raises(RuntimeError, match="Failed to load hex cities"):
                         load_hex_cities()
 
-        game_data_module._hex_cities_cache = original_cache
-
     def test_raises_on_non_dict_data(self) -> None:
         """Test that raises RuntimeError when data is not a dict."""
-        import discord_bot.common.utils.game_data as game_data_module
-
-        original_cache = game_data_module._hex_cities_cache
-        game_data_module._hex_cities_cache = None
+        load_hex_cities.cache_clear()
 
         with patch.object(Path, "exists", return_value=True):
             with patch("builtins.open", MagicMock()):
                 with patch("json.load", return_value=["not", "a", "dict"]):
                     with pytest.raises(RuntimeError, match="Failed to load hex cities"):
                         load_hex_cities()
-
-        game_data_module._hex_cities_cache = original_cache
 
 
 class TestGetHexDisplayName:

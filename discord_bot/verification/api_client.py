@@ -118,23 +118,33 @@ async def call_verification_api(
             # Download images from Discord CDN in parallel, stopping each
             # download at the size limit instead of buffering it whole
             t0 = time.perf_counter()
-            download1, download2 = await asyncio.gather(
-                _download_screenshot(
-                    client=client,
-                    url=image1_url,
-                    label="image 1",
-                    timeout_seconds=timeout_seconds,
-                ),
-                _download_screenshot(
-                    client=client,
-                    url=image2_url,
-                    label="image 2",
-                    timeout_seconds=timeout_seconds,
-                ),
-            )
+            # A failing download cancels its sibling; the group's errors are
+            # unwrapped below so the caller sees the first real cause
+            try:
+                async with asyncio.TaskGroup() as downloads:
+                    task1 = downloads.create_task(
+                        _download_screenshot(
+                            client=client,
+                            url=image1_url,
+                            label="image 1",
+                            timeout_seconds=timeout_seconds,
+                        )
+                    )
+                    task2 = downloads.create_task(
+                        _download_screenshot(
+                            client=client,
+                            url=image2_url,
+                            label="image 2",
+                            timeout_seconds=timeout_seconds,
+                        )
+                    )
+            except* Exception as group:
+                raise group.exceptions[0] from None
             t1 = time.perf_counter()
             logger.debug(f"[{guild_name}] Images downloaded in {t1 - t0:.2f}s")
 
+            download1 = task1.result()
+            download2 = task2.result()
             if isinstance(download1, VerificationAPIResult):
                 return download1
             if isinstance(download2, VerificationAPIResult):

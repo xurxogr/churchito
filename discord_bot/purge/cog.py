@@ -4,7 +4,7 @@ import logging
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, override
 
 import discord
 from discord import app_commands
@@ -1310,6 +1310,7 @@ class PurgeCog(commands.Cog):
         """Register commands and restore purge state when the bot is ready."""
         await self._start()
 
+    @override
     async def cog_load(self) -> None:
         """Register commands right away when the cog is (re)loaded on a running bot.
 
@@ -1320,6 +1321,7 @@ class PurgeCog(commands.Cog):
         if self.bot.is_ready():
             await self._start()
 
+    @override
     async def cog_unload(self) -> None:
         """Drop this instance's commands from the tree so a reloaded cog can register them.
 

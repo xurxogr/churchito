@@ -4,6 +4,7 @@ These settings are global (affect all guilds) and are configured
 via environment variables or JSON file. Not editable from the web UI.
 """
 
+from functools import cache
 from pathlib import Path
 
 from pydantic import Field
@@ -63,17 +64,11 @@ class PurgeSettings(BaseSettings):
         )
 
 
-# Singleton to avoid reloading settings on each use
-_settings: PurgeSettings | None = None
-
-
+@cache
 def get_purge_settings() -> PurgeSettings:
-    """Get the purge cog settings instance.
+    """Get the purge cog settings instance, loaded once per process.
 
     Returns:
         PurgeSettings: Deployment configuration.
     """
-    global _settings
-    if _settings is None:
-        _settings = PurgeSettings()
-    return _settings
+    return PurgeSettings()

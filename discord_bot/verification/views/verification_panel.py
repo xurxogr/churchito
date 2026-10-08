@@ -1,5 +1,7 @@
 """Verification panel view."""
 
+from typing import override
+
 import discord
 
 from discord_bot.verification.enums import VerificationType
@@ -27,6 +29,7 @@ class VerificationButton(discord.ui.Button["VerificationPanelView"]):
         super().__init__(label=label, style=style, custom_id=custom_id)
         self.verification_type = verification_type
 
+    @override
     async def callback(self, interaction: discord.Interaction[discord.Client]) -> None:
         """Handle verification button click.
 

@@ -6,8 +6,6 @@ here is best-effort: any failure is logged and swallowed so it can never
 block or break the caller (e.g. a role-update event).
 """
 
-from __future__ import annotations
-
 import asyncio
 import io
 import logging

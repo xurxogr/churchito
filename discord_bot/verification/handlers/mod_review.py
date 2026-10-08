@@ -4,8 +4,6 @@ Decides between automatic processing (auto-approve / auto-reject) and manual
 review, and refreshes the moderation embed accordingly.
 """
 
-from __future__ import annotations
-
 import logging
 from typing import Any, NamedTuple
 

@@ -1,5 +1,7 @@
 """Purge user result model."""
 
+from typing import override
+
 from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -38,6 +40,7 @@ class PurgeUserResult(Base):
     # Relationship with PurgeRecord
     purge = relationship("PurgeRecord", back_populates="user_results")
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

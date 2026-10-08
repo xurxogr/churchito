@@ -6,8 +6,6 @@ acknowledgment; only once every required item is present does the
 OCR/mod-notification flow proceed.
 """
 
-from __future__ import annotations
-
 import logging
 from typing import Any, NamedTuple
 

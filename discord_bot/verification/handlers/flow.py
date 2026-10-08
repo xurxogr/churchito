@@ -1,7 +1,5 @@
 """Moderator actions: accept, reject and review."""
 
-from __future__ import annotations
-
 import logging
 from typing import Any, Literal, NamedTuple
 

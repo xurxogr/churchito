@@ -1,7 +1,7 @@
 """Model for user verification requests."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 from nanoid import generate
 from sqlalchemy import JSON, BigInteger, DateTime, Index, String, Text
@@ -74,6 +74,7 @@ class VerificationRequest(Base):
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

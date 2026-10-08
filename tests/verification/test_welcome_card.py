@@ -1,7 +1,5 @@
 """Tests for the welcome card renderer and poster."""
 
-from __future__ import annotations
-
 import asyncio
 import io
 import ipaddress

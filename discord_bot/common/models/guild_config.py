@@ -1,7 +1,7 @@
 """Model for storing guild configuration values."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 from sqlalchemy import JSON, BigInteger, DateTime, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -32,6 +32,7 @@ class GuildConfig(Base):
         onupdate=lambda: datetime.now(UTC),
     )
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

@@ -1,6 +1,7 @@
 """Model for stockpiles."""
 
 from datetime import UTC, datetime
+from typing import override
 
 from nanoid import generate
 from sqlalchemy import JSON, BigInteger, DateTime, Index, String, UniqueConstraint
@@ -59,6 +60,7 @@ class Stockpile(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

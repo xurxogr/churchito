@@ -1,7 +1,5 @@
 """Panel logic and health check for the verification cog."""
 
-from __future__ import annotations
-
 import logging
 from typing import Any
 

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 import discord
 from discord.ext import commands, tasks
@@ -120,6 +120,7 @@ class VerificationCog(commands.Cog):
         """
         return {}
 
+    @override
     async def cog_load(self) -> None:
         """Register persistent views and restore state when loading the cog."""
         self.bot.add_view(VerificationPanelView())
@@ -194,6 +195,7 @@ class VerificationCog(commands.Cog):
                     f"({timers_restored} timers)"
                 )
 
+    @override
     async def cog_unload(self) -> None:
         """Stop tasks when unloading the cog."""
         if self._health_check_started:

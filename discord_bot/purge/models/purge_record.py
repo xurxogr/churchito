@@ -1,7 +1,7 @@
 """Purge record model."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 from nanoid import generate
 from sqlalchemy import JSON, BigInteger, DateTime, Index, String
@@ -91,6 +91,7 @@ class PurgeRecord(Base):
         nullable=True,
     )
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 

@@ -2,7 +2,7 @@
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 import discord
 from discord.ext import commands, tasks
@@ -58,12 +58,14 @@ class DerivedRolesCog(commands.Cog):
         """
         return {}
 
+    @override
     async def cog_load(self) -> None:
         """Start tasks when loading the cog."""
         if not self._sync_started:
             self.sync_loop.start()
             self._sync_started = True
 
+    @override
     async def cog_unload(self) -> None:
         """Stop tasks when unloading the cog."""
         if self._sync_started:

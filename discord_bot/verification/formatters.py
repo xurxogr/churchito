@@ -1,7 +1,5 @@
 """Formatting functions for the verification cog."""
 
-from __future__ import annotations
-
 import re
 from typing import Any
 

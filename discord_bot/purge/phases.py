@@ -5,8 +5,6 @@ Each phase walks the guild members, applies role changes through a single
 ``UserResultSink`` and appends audit lines to the bounded execution log.
 """
 
-from __future__ import annotations
-
 import logging
 from collections import deque
 from collections.abc import MutableSequence

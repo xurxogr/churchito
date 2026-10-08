@@ -11,6 +11,7 @@ For production with multiple workers, it is recommended to:
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from typing import override
 
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -146,6 +147,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         for key in keys_to_delete:
             del self._state[key]
 
+    @override
     async def dispatch(
         self,
         request: Request,

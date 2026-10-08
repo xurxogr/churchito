@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, override
 
 from nanoid import generate
 from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Index, String
@@ -79,6 +79,7 @@ class ReactionPanel(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
+    @override
     def __repr__(self) -> str:
         """String representation.
 
