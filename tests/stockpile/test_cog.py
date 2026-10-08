@@ -13,10 +13,12 @@ from discord_bot.common.services.config_schema_service import get_config_schema_
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
 from discord_bot.common.utils.command_sync import CommandSyncError
+from discord_bot.stockpile.autocomplete import get_allowed_roles, get_name_rows
 from discord_bot.stockpile.cog import StockpileCog
 from discord_bot.stockpile.config import COG_NAME, STOCKPILE_CONFIG_SCHEMA
 from discord_bot.stockpile.enums import ConfigKey, ShowMode
 from discord_bot.stockpile.models import Stockpile
+from discord_bot.stockpile.notifications import send_add_notification, send_delete_notification
 from discord_bot.stockpile.service import StockpileService
 
 
@@ -459,7 +461,7 @@ class TestNameRowsCache:
         test_database: DatabaseService,
     ) -> None:
         """Leaving a guild drops its cached name rows."""
-        await stockpile_cog._get_name_rows(mock_guild.id)
+        await get_name_rows(cog=stockpile_cog, guild_id=mock_guild.id)
         assert len(stockpile_cog._name_rows) == 1
 
         with patch.object(stockpile_cog, "_unregister_guild_commands", new=AsyncMock()):
@@ -3519,9 +3521,9 @@ class TestSendAddNotification:
         """Test notification is not sent when no channel configured."""
         config: dict[str, Any] = {ConfigKey.ADD_NOTIFICATION_TEXT: "New stockpile!"}
 
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3543,9 +3545,9 @@ class TestSendAddNotification:
         """Test notification is not sent when no message template."""
         config = {ConfigKey.COMMAND_CHANNEL: 12345}
 
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3580,9 +3582,9 @@ class TestSendAddNotification:
             },
         }
 
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="TestStock",
             hex_display="Acrithia",
             city="Patridia",
@@ -3619,9 +3621,9 @@ class TestSendAddNotification:
         }
 
         # Should not raise
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3655,9 +3657,9 @@ class TestSendAddNotification:
         }
 
         # Should not raise
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3691,9 +3693,9 @@ class TestSendAddNotification:
         }
 
         # Should not raise
-        await stockpile_cog._send_add_notification(
-            mock_guild,
-            config,
+        await send_add_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3720,9 +3722,9 @@ class TestSendDeleteNotification:
             }
         }
 
-        await stockpile_cog._send_delete_notification(
-            mock_guild,
-            config,
+        await send_delete_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3755,9 +3757,9 @@ class TestSendDeleteNotification:
             },
         }
 
-        await stockpile_cog._send_delete_notification(
-            mock_guild,
-            config,
+        await send_delete_notification(
+            guild=mock_guild,
+            config=config,
             name="TestStock",
             hex_display="Acrithia",
             city="Patridia",
@@ -3795,9 +3797,9 @@ class TestSendDeleteNotification:
         }
 
         # Should not raise
-        await stockpile_cog._send_delete_notification(
-            mock_guild,
-            config,
+        await send_delete_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3827,9 +3829,9 @@ class TestSendDeleteNotification:
         }
 
         # Should not raise
-        await stockpile_cog._send_delete_notification(
-            mock_guild,
-            config,
+        await send_delete_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -3855,7 +3857,7 @@ class TestGetAllowedRoles:
     ) -> None:
         """Test returns empty list when no allowed roles configured."""
         # No ALLOWED_VIEW_ROLES configured
-        result = await stockpile_cog._get_allowed_roles(mock_guild)
+        result = await get_allowed_roles(cog=stockpile_cog, guild=mock_guild)
 
         assert result == []
 
@@ -3886,7 +3888,7 @@ class TestGetAllowedRoles:
             )
             await session.commit()
 
-        result = await stockpile_cog._get_allowed_roles(mock_guild)
+        result = await get_allowed_roles(cog=stockpile_cog, guild=mock_guild)
 
         assert len(result) == 2
         assert mock_role in result
@@ -3919,7 +3921,9 @@ class TestGetAllowedRoles:
             )
             await session.commit()
 
-        result = await stockpile_cog._get_allowed_roles(mock_guild, exclude_role_ids={100})
+        result = await get_allowed_roles(
+            cog=stockpile_cog, guild=mock_guild, exclude_role_ids={100}
+        )
 
         assert len(result) == 1
         assert mock_role2 in result
@@ -4287,9 +4291,9 @@ class TestSendDeleteNotificationChannelNotFound:
         }
 
         # Should not raise
-        await stockpile_cog._send_delete_notification(
-            mock_guild,
-            config,
+        await send_delete_notification(
+            guild=mock_guild,
+            config=config,
             name="Test",
             hex_display="Acrithia",
             city="Patridia",
@@ -4548,7 +4552,7 @@ class TestUpdatePinnedMessage:
             deleted_ids.append(message_id)
             return True
 
-        with patch("discord_bot.stockpile.cog.delete_message", side_effect=fake_delete):
+        with patch("discord_bot.stockpile.pinned.delete_message", side_effect=fake_delete):
             await asyncio.gather(
                 stockpile_cog._update_pinned_message(mock_guild),
                 stockpile_cog._update_pinned_message(mock_guild),
@@ -4744,7 +4748,7 @@ class TestUpdatePinnedMessage:
         cached = await stockpile_cog._get_config(guild_id)
         assert cached.get(ConfigKey.PINNED_MESSAGE_ID) == 999888777
 
-    @patch("discord_bot.stockpile.cog.delete_message")
+    @patch("discord_bot.stockpile.pinned.delete_message")
     async def test_deletes_old_message_before_creating_new(
         self,
         mock_delete_message: AsyncMock,
@@ -4803,7 +4807,9 @@ class TestUpdatePinnedMessage:
         await stockpile_cog._update_pinned_message(mock_guild)
 
         # Should delete old message
-        mock_delete_message.assert_called_once_with(mock_guild, 444555, 111222333)
+        mock_delete_message.assert_called_once_with(
+            guild=mock_guild, channel_id=444555, message_id=111222333
+        )
 
         # Should send new message
         mock_channel.send.assert_called_once()
@@ -4847,7 +4853,7 @@ class TestUpdatePinnedMessage:
         mock_guild.get_channel.return_value = mock_channel
 
         with patch(
-            "discord_bot.stockpile.cog.delete_message", new_callable=AsyncMock
+            "discord_bot.stockpile.pinned.delete_message", new_callable=AsyncMock
         ) as mock_delete_message:
             await stockpile_cog._update_pinned_message(mock_guild)
 
@@ -4878,7 +4884,7 @@ class TestUpdatePinnedMessage:
         mock_guild.get_channel.return_value = mock_channel
 
         with patch(
-            "discord_bot.stockpile.cog.delete_message", new_callable=AsyncMock
+            "discord_bot.stockpile.pinned.delete_message", new_callable=AsyncMock
         ) as mock_delete_message:
             await stockpile_cog._update_pinned_message(mock_guild)
 
@@ -4947,7 +4953,7 @@ class TestDeletePinnedMessage:
         # Should not try to get channel
         mock_guild.get_channel.assert_not_called()
 
-    @patch("discord_bot.stockpile.cog.delete_message")
+    @patch("discord_bot.stockpile.pinned.delete_message")
     async def test_deletes_message_and_clears_config(
         self,
         mock_delete_message: AsyncMock,
@@ -4983,7 +4989,9 @@ class TestDeletePinnedMessage:
         await stockpile_cog._delete_pinned_message(mock_guild)
 
         # Should call delete_message
-        mock_delete_message.assert_called_once_with(mock_guild, 789, 123456)
+        mock_delete_message.assert_called_once_with(
+            guild=mock_guild, channel_id=789, message_id=123456
+        )
 
         # Check that config was cleared
         async with test_database.session() as session:

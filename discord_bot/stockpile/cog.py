@@ -1,7 +1,12 @@
-"""Stockpile management cog."""
+"""Stockpile management cog.
+
+The cog keeps the per-guild command registration and the state the
+commands share; the command bodies, autocompletes, notifications and the
+pinned board live in sibling modules that receive the cog through
+``StockpileCogHandlers``.
+"""
 
 import logging
-from datetime import UTC, datetime
 from typing import Any, override
 
 import discord
@@ -10,69 +15,25 @@ from discord.ext import commands
 
 from discord_bot.bot import DiscordBot
 from discord_bot.common.cogs import GuildCommandCog
-from discord_bot.common.schemas.embed_section import EmbedConfig
 from discord_bot.common.services.config_schema_service import get_config_schema_service
-from discord_bot.common.services.config_service import ConfigService
-from discord_bot.common.services.embed_builder import PlaceholderContext, build_embed
-from discord_bot.common.utils import (
-    KeyedLocks,
-    choose_command_name,
-    delete_message,
-    get_hex_display_name,
-    has_any_of_roles,
-    is_valid_city,
-    is_valid_hex,
-    load_hex_cities,
-    utc_timestamp,
-)
+from discord_bot.common.utils import KeyedLocks, choose_command_name
 from discord_bot.common.utils.ttl_cache import TTLCache
+from discord_bot.stockpile import autocomplete, pinned
 from discord_bot.stockpile.config import COG_NAME, STOCKPILE_CONFIG_SCHEMA
-from discord_bot.stockpile.enums import ConfigKey, ShowMode
-from discord_bot.stockpile.formatters import (
-    build_stockpile_embed_context,
-    build_stockpile_placeholder_data,
-    format_message,
-    format_stockpile_list,
-    group_stockpiles_by_location,
-    validate_code,
+from discord_bot.stockpile.enums import ConfigKey
+from discord_bot.stockpile.handlers import (
+    handle_stockpile_add,
+    handle_stockpile_delete,
+    handle_stockpile_edit,
+    handle_stockpile_show,
 )
-from discord_bot.stockpile.models import Stockpile
-from discord_bot.stockpile.service import (
-    StockpileNameRow,
-    StockpileService,
-    distinct_names,
-    names_at_location,
-)
+from discord_bot.stockpile.service import StockpileNameRow, StockpileService
 
 logger = logging.getLogger(__name__)
 
 # Discord fires an autocomplete request per keystroke; the guild's name rows
 # are kept this long so one typed name costs one query instead of one per key
 _NAME_ROWS_TTL_SECONDS = 10.0
-
-
-def _duplicate_message(*, name: str, existing: Stockpile, user_role_ids: list[int]) -> str:
-    """Build the error shown when a stockpile name is already taken.
-
-    Uniqueness is guild-wide, so the existing stockpile may sit at a location
-    the user never typed. Its location is only revealed when the user is
-    allowed to view it.
-
-    Args:
-        name (str): Requested stockpile name
-        existing (Stockpile): Stockpile already holding that name
-        user_role_ids (list[int]): Role IDs of the user running the command
-
-    Returns:
-        str: Error message
-    """
-    if not existing.can_view(user_role_ids):
-        return f"A stockpile named **{name}** already exists."
-    existing_hex_display = get_hex_display_name(existing.hex_key)
-    return (
-        f"A stockpile named **{name}** already exists at "
-        f"**{existing_hex_display}** - **{existing.city}**."
-    )
 
 
 # Command key -> (config key holding the name, default name, description)
@@ -144,7 +105,10 @@ class StockpileCog(GuildCommandCog):
         # Register commands with configured names (invalid names fall back to defaults)
         for key, (name_key, default_name, description) in STOCKPILE_COMMANDS.items():
             await self._register_command(
-                guild, key, config.get(name_key, default_name), description
+                guild=guild,
+                key=key,
+                name=config.get(name_key, default_name),
+                description=description,
             )
 
     async def _register_command(
@@ -240,7 +204,14 @@ class StockpileCog(GuildCommandCog):
             role3: str | None = None,
         ) -> None:
             await self._handle_stockpile_add(
-                interaction, hex, city, stockpile_name, code, role1, role2, role3
+                interaction=interaction,
+                hex=hex,
+                city=city,
+                name=stockpile_name,
+                code=code,
+                role1=role1,
+                role2=role2,
+                role3=role3,
             )
 
         return stockpile_add_cmd
@@ -269,7 +240,7 @@ class StockpileCog(GuildCommandCog):
             hex: str | None = None,
             city: str | None = None,
         ) -> None:
-            await self._handle_stockpile_show(interaction, hex, city)
+            await self._handle_stockpile_show(interaction=interaction, hex=hex, city=city)
 
         return stockpile_show_cmd
 
@@ -303,7 +274,9 @@ class StockpileCog(GuildCommandCog):
             city: str,
             stockpile_name: str,
         ) -> None:
-            await self._handle_stockpile_delete(interaction, hex, city, stockpile_name)
+            await self._handle_stockpile_delete(
+                interaction=interaction, hex=hex, city=city, name=stockpile_name
+            )
 
         return stockpile_delete_cmd
 
@@ -339,7 +312,13 @@ class StockpileCog(GuildCommandCog):
             hex: str | None = None,
             city: str | None = None,
         ) -> None:
-            await self._handle_stockpile_edit(interaction, stockpile_name, code, hex, city)
+            await self._handle_stockpile_edit(
+                interaction=interaction,
+                stockpile_name=stockpile_name,
+                code=code,
+                hex=hex,
+                city=city,
+            )
 
         return stockpile_edit_cmd
 
@@ -439,127 +418,23 @@ class StockpileCog(GuildCommandCog):
         else:
             await self._delete_pinned_message(guild)
 
+    # ===== PINNED MESSAGE =====
+
     async def _update_pinned_message(self, guild: discord.Guild) -> None:
-        """Update the pinned message showing all stockpiles.
-
-        Posts a fresh message at the bottom of the channel and then deletes
-        the previous one (if any), so a failed send never erases the board.
-        Serialized per guild: see _pinned_locks.
+        """Repost the pinned stockpile board of a guild.
 
         Args:
             guild (discord.Guild): Guild to update pinned message for
         """
-        async with self._pinned_locks.acquire(guild.id):
-            await self._replace_pinned_message(guild=guild)
-
-    async def _replace_pinned_message(self, guild: discord.Guild) -> None:
-        """Post a fresh pinned message and delete the stored one.
-
-        The database is only touched in two short sessions, before and after
-        the Discord calls, so a slow send never holds a connection.
-
-        Args:
-            guild (discord.Guild): Guild to update pinned message for
-        """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
-            service = StockpileService(session=session)
-            stockpiles = list(await service.get_all_for_guild(guild.id))
-
-        # Check if enabled (both templates configured)
-        header_template = config.get(ConfigKey.PINNED_HEADER_TEXT)
-        item_template = config.get(ConfigKey.PINNED_ITEM_TEXT)
-        if not header_template or not item_template:
-            return
-
-        channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
-        if not channel_id:
-            return
-
-        channel = guild.get_channel(channel_id)
-        if not channel or not isinstance(channel, discord.TextChannel):
-            return
-
-        old_message_id = config.get(ConfigKey.PINNED_MESSAGE_ID)
-        old_channel_id = config.get(ConfigKey.PINNED_CHANNEL_ID)
-
-        # Format message as embed (no role filtering)
-        embed = format_stockpile_list(
-            stockpiles,
-            header_template,
-            item_template,
-            guild,
-            get_hex_display_name,
-        )
-
-        # Handle empty case
-        if embed is None:
-            empty_text = config.get(ConfigKey.SHOW_EMPTY_TEXT) or "No stockpiles"
-            embed = discord.Embed(description=empty_text)
-
-        # Send the new message BEFORE deleting the old one, so a failed
-        # send keeps the previous board visible instead of erasing it
-        try:
-            new_message = await channel.send(embed=embed)
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot send pinned message: no permission")
-            return
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error sending pinned message: {e}")
-            return
-
-        # Delete the replaced message (if any)
-        if old_message_id and old_channel_id:
-            await delete_message(guild, old_channel_id, old_message_id)
-
-        await self._store_pinned_location(
-            guild=guild, message_id=new_message.id, channel_id=channel.id
-        )
-        logger.info(f"[{guild.name}] Pinned message updated in #{channel.name}")
+        await pinned.update_pinned_message(cog=self, guild=guild)
 
     async def _delete_pinned_message(self, guild: discord.Guild) -> None:
-        """Delete the pinned message for a guild.
+        """Delete the pinned stockpile board of a guild.
 
         Args:
             guild (discord.Guild): Guild to delete pinned message for
         """
-        async with self._pinned_locks.acquire(guild.id):
-            async with self.bot.database.session() as session:
-                config_service = ConfigService(session=session)
-                config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
-
-            old_message_id = config.get(ConfigKey.PINNED_MESSAGE_ID)
-            old_channel_id = config.get(ConfigKey.PINNED_CHANNEL_ID)
-
-            if not old_message_id or not old_channel_id:
-                return
-
-            await delete_message(guild, old_channel_id, old_message_id)
-
-            await self._store_pinned_location(guild=guild, message_id=None, channel_id=None)
-            logger.info(f"[{guild.name}] Pinned message deleted")
-
-    async def _store_pinned_location(
-        self, guild: discord.Guild, message_id: int | None, channel_id: int | None
-    ) -> None:
-        """Persist (or clear) where the pinned message lives.
-
-        Args:
-            guild (discord.Guild): Guild the pinned message belongs to
-            message_id (int | None): New message ID, or None to clear it
-            channel_id (int | None): New channel ID, or None to clear it
-        """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            await config_service.set_value(
-                guild.id, COG_NAME, ConfigKey.PINNED_MESSAGE_ID, message_id
-            )
-            await config_service.set_value(
-                guild.id, COG_NAME, ConfigKey.PINNED_CHANNEL_ID, channel_id
-            )
-            await session.commit()
-        self._config_cache.invalidate(guild.id)
+        await pinned.delete_pinned_message(cog=self, guild=guild)
 
     async def _check_channel(
         self,
@@ -595,242 +470,10 @@ class StockpileCog(GuildCommandCog):
         await interaction.response.send_message(error_msg, ephemeral=True)
         return False
 
-    async def _send_add_notification(
-        self,
-        guild: discord.Guild,
-        config: dict[str, Any],
-        name: str,
-        hex_display: str,
-        city: str,
-        code: str,
-        roles: list[discord.Role],
-        creator: discord.Member,
-        created_at: datetime,
-    ) -> None:
-        """Send notification embed when a stockpile is added.
-
-        Args:
-            guild (discord.Guild): Discord guild
-            config (dict[str, Any]): Cog configuration
-            name (str): Stockpile name
-            hex_display (str): Hex display name
-            city (str): City name
-            code (str): Access code
-            roles (list[discord.Role]): View roles
-            creator (discord.Member): User who created the stockpile
-            created_at (datetime): Creation timestamp
-        """
-        channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
-        embed_config_data = config.get(ConfigKey.ADD_NOTIFICATION_TEXT)
-
-        if not channel_id or not embed_config_data:
-            return
-
-        channel = guild.get_channel(channel_id)
-        if not channel or not isinstance(channel, discord.TextChannel):
-            return
-
-        # Build context using shared function
-        extra_data = build_stockpile_embed_context(
-            name=name,
-            code=code,
-            hex_display=hex_display,
-            city=city,
-            created_at=created_at,
-            roles=roles,
-            creator=creator,
-            guild=guild,
-        )
-
-        context = PlaceholderContext(
-            guild=guild,
-            member=creator,
-            extra_data=extra_data,
-        )
-
-        # Build embed from config
-        embed_config = EmbedConfig(**embed_config_data)
-        embed = build_embed(embed_config, context)
-
-        try:
-            await channel.send(embed=embed)
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot send add notification: no permission")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error sending add notification: {e}")
-
-    async def _send_delete_notification(
-        self,
-        guild: discord.Guild,
-        config: dict[str, Any],
-        name: str,
-        hex_display: str,
-        city: str,
-        code: str,
-        view_role_ids: list[int],
-        created_by: int,
-        created_at: datetime,
-        deleted_by: discord.Member,
-    ) -> None:
-        """Send notification embed when a stockpile is deleted.
-
-        Args:
-            guild (discord.Guild): Discord guild
-            config (dict[str, Any]): Cog configuration
-            name (str): Stockpile name
-            hex_display (str): Hex display name
-            city (str): City name
-            code (str): Access code (captured before deletion)
-            view_role_ids (list[int]): Role IDs that could view (captured before deletion)
-            created_by (int): User ID who created (captured before deletion)
-            created_at (datetime): Creation timestamp (captured before deletion)
-            deleted_by (discord.Member): User who deleted the stockpile
-        """
-        channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
-        embed_config_data = config.get(ConfigKey.DELETE_NOTIFICATION_TEXT)
-
-        if not channel_id or not embed_config_data:
-            return
-
-        channel = guild.get_channel(channel_id)
-        if not channel or not isinstance(channel, discord.TextChannel):
-            return
-
-        # Build context using shared function
-        extra_data = build_stockpile_embed_context(
-            name=name,
-            code=code,
-            hex_display=hex_display,
-            city=city,
-            created_at=created_at,
-            role_ids=view_role_ids,
-            creator_id=created_by,
-            guild=guild,
-            deleted_by=deleted_by,
-        )
-
-        context = PlaceholderContext(
-            guild=guild,
-            member=deleted_by,
-            extra_data=extra_data,
-        )
-
-        # Build embed from config
-        embed_config = EmbedConfig(**embed_config_data)
-        embed = build_embed(embed_config, context)
-
-        try:
-            await channel.send(embed=embed)
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot send delete notification: no permission")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error sending delete notification: {e}")
-
-    async def _send_edit_notification(
-        self,
-        guild: discord.Guild,
-        config: dict[str, Any],
-        name: str,
-        hex_display: str,
-        city: str,
-        code: str,
-        view_role_ids: list[int],
-        created_by: int,
-        created_at: datetime,
-        edited_by: discord.Member,
-    ) -> None:
-        """Send notification embed when a stockpile's code is edited.
-
-        Args:
-            guild (discord.Guild): Discord guild
-            config (dict[str, Any]): Cog configuration
-            name (str): Stockpile name
-            hex_display (str): Hex display name
-            city (str): City name
-            code (str): New access code
-            view_role_ids (list[int]): Role IDs that can view
-            created_by (int): User ID who originally created the stockpile
-            created_at (datetime): Original creation timestamp
-            edited_by (discord.Member): User who edited the stockpile
-        """
-        channel_id = config.get(ConfigKey.COMMAND_CHANNEL)
-        embed_config_data = config.get(ConfigKey.EDIT_NOTIFICATION_TEXT)
-
-        if not channel_id or not embed_config_data:
-            return
-
-        channel = guild.get_channel(channel_id)
-        if not channel or not isinstance(channel, discord.TextChannel):
-            return
-
-        # Build context using shared function
-        extra_data = build_stockpile_embed_context(
-            name=name,
-            code=code,
-            hex_display=hex_display,
-            city=city,
-            created_at=created_at,
-            role_ids=view_role_ids,
-            creator_id=created_by,
-            guild=guild,
-        )
-        extra_data["edited_by"] = edited_by.display_name
-        extra_data["edited_by_mention"] = edited_by.mention
-
-        context = PlaceholderContext(
-            guild=guild,
-            member=edited_by,
-            extra_data=extra_data,
-        )
-
-        # Build embed from config
-        embed_config = EmbedConfig(**embed_config_data)
-        embed = build_embed(embed_config, context)
-
-        try:
-            await channel.send(embed=embed)
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] Cannot send edit notification: no permission")
-        except Exception as e:
-            logger.error(f"[{guild.name}] Error sending edit notification: {e}")
-
     # ===== AUTOCOMPLETE HANDLERS =====
 
-    async def _get_allowed_roles(
-        self,
-        guild: discord.Guild,
-        exclude_role_ids: set[int] | None = None,
-    ) -> list[discord.Role]:
-        """Get allowed view roles for a guild, optionally excluding some.
-
-        Args:
-            guild (discord.Guild): Discord guild
-            exclude_role_ids (set[int] | None): Role IDs to exclude from the list
-
-        Returns:
-            list[discord.Role]: Filtered list of allowed roles
-        """
-        config = await self._get_config(guild.id)
-        allowed_role_ids = config.get(ConfigKey.ALLOWED_VIEW_ROLES) or []
-
-        if not allowed_role_ids:
-            return []
-
-        exclude = exclude_role_ids or set()
-        roles = []
-        for role_id in allowed_role_ids:
-            if role_id in exclude:
-                continue
-            role = guild.get_role(role_id)
-            if role:
-                roles.append(role)
-
-        return roles
-
     async def role1_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for first role selection.
 
@@ -841,23 +484,12 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching role choices
         """
-        if not interaction.guild:
-            return []
-
-        roles = await self._get_allowed_roles(interaction.guild)
-        current_lower = current.lower()
-
-        choices = [
-            app_commands.Choice(name=role.name, value=str(role.id))
-            for role in roles
-            if current_lower in role.name.lower()
-        ]
-        return choices[:25]
+        return await autocomplete.role_autocomplete(
+            cog=self, interaction=interaction, current=current
+        )
 
     async def role2_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for second role selection, excluding role1.
 
@@ -868,32 +500,12 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching role choices
         """
-        if not interaction.guild:
-            return []
-
-        # Exclude role1 if selected
-        exclude: set[int] = set()
-        role1_id = getattr(interaction.namespace, "role1", None)
-        if role1_id:
-            try:
-                exclude.add(int(role1_id))
-            except ValueError, TypeError:
-                pass
-
-        roles = await self._get_allowed_roles(interaction.guild, exclude)
-        current_lower = current.lower()
-
-        choices = [
-            app_commands.Choice(name=role.name, value=str(role.id))
-            for role in roles
-            if current_lower in role.name.lower()
-        ]
-        return choices[:25]
+        return await autocomplete.role_autocomplete(
+            cog=self, interaction=interaction, current=current, exclude_params=("role1",)
+        )
 
     async def role3_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for third role selection, excluding role1 and role2.
 
@@ -904,33 +516,12 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching role choices
         """
-        if not interaction.guild:
-            return []
-
-        # Exclude role1 and role2 if selected
-        exclude: set[int] = set()
-        for attr in ("role1", "role2"):
-            role_id = getattr(interaction.namespace, attr, None)
-            if role_id:
-                try:
-                    exclude.add(int(role_id))
-                except ValueError, TypeError:
-                    pass
-
-        roles = await self._get_allowed_roles(interaction.guild, exclude)
-        current_lower = current.lower()
-
-        choices = [
-            app_commands.Choice(name=role.name, value=str(role.id))
-            for role in roles
-            if current_lower in role.name.lower()
-        ]
-        return choices[:25]
+        return await autocomplete.role_autocomplete(
+            cog=self, interaction=interaction, current=current, exclude_params=("role1", "role2")
+        )
 
     async def hex_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for hex selection.
 
@@ -941,20 +532,10 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching hex choices
         """
-        hex_data = load_hex_cities()
-        current_lower = current.lower()
-
-        choices = [
-            app_commands.Choice(name=data["display_name"], value=hex_key)
-            for hex_key, data in hex_data.items()
-            if current_lower in data["display_name"].lower()
-        ]
-        return choices[:25]  # Discord limit
+        return await autocomplete.hex_autocomplete(interaction=interaction, current=current)
 
     async def city_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for city selection, filtered by selected hex.
 
@@ -965,30 +546,13 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching city choices
         """
-        hex_key = interaction.namespace.hex
-        if not hex_key:
-            return []
-
-        hex_data = load_hex_cities()
-        cities = hex_data.get(hex_key, {}).get("major_locations", [])
-        current_lower = current.lower()
-
-        choices = [
-            app_commands.Choice(name=city, value=city)
-            for city in cities
-            if current_lower in city.lower()
-        ]
-        return choices[:25]
+        return await autocomplete.city_autocomplete(interaction=interaction, current=current)
 
     async def stockpile_name_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for stockpile name (for delete command).
 
-        Shows only stockpiles accessible to the user.
-
         Args:
             interaction (discord.Interaction): Discord interaction
             current (str): Current input value
@@ -996,45 +560,15 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching stockpile name choices
         """
-        if not interaction.guild:
-            return []
-
-        hex_key = interaction.namespace.hex
-        city = interaction.namespace.city
-        if not hex_key or not city:
-            return []
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return []
-
-        user_role_ids = await self._autocomplete_role_filter(
-            member=member, manage_key=ConfigKey.DELETE_ROLES
+        return await autocomplete.stockpile_name_autocomplete(
+            cog=self, interaction=interaction, current=current
         )
-        current_lower = current.lower()
-
-        rows = await self._get_name_rows(interaction.guild.id)
-        names = names_at_location(
-            rows=rows, hex_key=hex_key, city=city, user_role_ids=user_role_ids
-        )
-
-        choices = [
-            app_commands.Choice(name=name, value=name)
-            for name in names
-            if current_lower in name.lower()
-        ]
-        return choices[:25]
 
     async def edit_stockpile_name_autocomplete(
-        self,
-        interaction: discord.Interaction,
-        current: str,
+        self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         """Autocomplete for stockpile name (for edit command).
 
-        Unlike the delete autocomplete, this is not scoped to a hex/city
-        since those are optional and only used to disambiguate.
-
         Args:
             interaction (discord.Interaction): Discord interaction
             current (str): Current input value
@@ -1042,67 +576,9 @@ class StockpileCog(GuildCommandCog):
         Returns:
             list[app_commands.Choice[str]]: Matching stockpile name choices
         """
-        if not interaction.guild:
-            return []
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return []
-
-        user_role_ids = await self._autocomplete_role_filter(
-            member=member, manage_key=ConfigKey.EDIT_ROLES
+        return await autocomplete.edit_stockpile_name_autocomplete(
+            cog=self, interaction=interaction, current=current
         )
-        current_lower = current.lower()
-
-        rows = await self._get_name_rows(interaction.guild.id)
-        names = distinct_names(rows=rows, user_role_ids=user_role_ids)
-
-        choices = [
-            app_commands.Choice(name=name, value=name)
-            for name in names
-            if current_lower in name.lower()
-        ]
-        return choices[:25]
-
-    async def _get_name_rows(self, guild_id: int) -> list[StockpileNameRow]:
-        """Return the guild's stockpile name rows, loading them at most once per TTL.
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            list[StockpileNameRow]: One row per stockpile in the guild
-        """
-
-        async def load() -> list[StockpileNameRow]:
-            async with self.bot.database.session() as session:
-                return await StockpileService(session=session).get_name_rows(guild_id)
-
-        return await self._name_rows.get_or_load(guild_id, load)
-
-    async def _autocomplete_role_filter(
-        self,
-        member: discord.Member,
-        manage_key: str,
-    ) -> list[int] | None:
-        """Decide which view-role filter a name autocomplete should apply.
-
-        Members holding one of the configured manage roles (delete or edit)
-        may act on any stockpile, so they get every name. Everyone else only
-        sees the names they are allowed to view.
-
-        Args:
-            member (discord.Member): Member typing the command
-            manage_key (str): Config key holding the manage roles for the command
-
-        Returns:
-            list[int] | None: The member's role IDs, or None to bypass the filter
-        """
-        config = await self._get_config(member.guild.id)
-        manage_roles = config.get(manage_key) or []
-        if has_any_of_roles(member=member, role_ids=manage_roles):
-            return None
-        return [role.id for role in member.roles]
 
     # ===== COMMAND HANDLERS =====
 
@@ -1129,199 +605,17 @@ class StockpileCog(GuildCommandCog):
             role2 (str | None): Second view role ID
             role3 (str | None): Third view role ID
         """
-        if not interaction.guild:
-            return
-
-        # Check if cog is enabled
-        if not await self._is_cog_enabled(interaction.guild.id):
-            await interaction.response.send_message("This feature is not enabled.", ephemeral=True)
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        # Check if command is used in the correct channel
-        if not await self._check_channel(interaction, config):
-            return
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check add permission
-        add_roles = config.get(ConfigKey.ADD_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=add_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate hex location
-        if not is_valid_hex(hex):
-            await interaction.response.send_message(
-                "Invalid hex location selected.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate city for hex
-        if not is_valid_city(hex_key=hex, city=city):
-            await interaction.response.send_message(
-                "Invalid city selected for this hex.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate name length
-        if len(name) > 10:
-            await interaction.response.send_message(
-                "Stockpile name must be 10 characters or less.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate code format
-        if not validate_code(code):
-            await interaction.response.send_message(
-                config.get(ConfigKey.INVALID_CODE_TEXT) or "Invalid code.",
-                ephemeral=True,
-            )
-            return
-
-        # Convert role ID strings to Role objects
-        role_ids_str = [role1]
-        if role2:
-            role_ids_str.append(role2)
-        if role3:
-            role_ids_str.append(role3)
-
-        selected_roles: list[discord.Role] = []
-        for role_id_str in role_ids_str:
-            try:
-                role_id = int(role_id_str)
-                role = interaction.guild.get_role(role_id)
-                if role:
-                    selected_roles.append(role)
-                else:
-                    await interaction.response.send_message(
-                        "One or more selected roles no longer exist.",
-                        ephemeral=True,
-                    )
-                    return
-            except ValueError, TypeError:
-                await interaction.response.send_message(
-                    "Invalid role selection.",
-                    ephemeral=True,
-                )
-                return
-
-        # Validate roles are in allowed list
-        allowed_view_roles = config.get(ConfigKey.ALLOWED_VIEW_ROLES) or []
-        if allowed_view_roles:
-            for role in selected_roles:
-                if role.id not in allowed_view_roles:
-                    await interaction.response.send_message(
-                        config.get(ConfigKey.INVALID_ROLES_TEXT) or "Invalid roles.",
-                        ephemeral=True,
-                    )
-                    return
-
-        view_role_ids = [role.id for role in selected_roles]
-
-        # The creator must be able to see what they create: otherwise the
-        # stockpile is invisible to them right after the success message
-        if not has_any_of_roles(member=member, role_ids=view_role_ids):
-            await interaction.response.send_message(
-                "You must have at least one of the selected view roles.",
-                ephemeral=True,
-            )
-            return
-
-        hex_display = get_hex_display_name(hex)
-        user_role_ids = [role.id for role in member.roles]
-
-        # Check for duplicate stockpile (guild-wide uniqueness). The table has
-        # no unique constraint on the name, so check-and-create is serialized
-        # per guild to keep two overlapping commands from both creating it
-        async with (
-            self._creation_locks.acquire(interaction.guild.id),
-            self.bot.database.session() as session,
-        ):
-            service = StockpileService(session=session)
-            existing = await service.get_by_guild_and_name(
-                guild_id=interaction.guild.id,
-                name=name,
-            )
-            if existing:
-                await interaction.response.send_message(
-                    _duplicate_message(
-                        name=name,
-                        existing=existing,
-                        user_role_ids=user_role_ids,
-                    ),
-                    ephemeral=True,
-                )
-                return
-
-            # Create stockpile
-            await service.create(
-                guild_id=interaction.guild.id,
-                hex_key=hex,
-                city=city,
-                name=name,
-                code=code,
-                view_roles=view_role_ids,
-                created_by=member.id,
-                guild_name=interaction.guild.name,
-            )
-            await session.commit()
-        self._name_rows.invalidate(interaction.guild.id)
-
-        # Send success message (if configured)
-        now = datetime.now(UTC)
-        success_template = config.get(ConfigKey.ADD_SUCCESS_TEXT)
-        if success_template:
-            roles_str = ", ".join(r.name for r in selected_roles) if selected_roles else "Everyone"
-            roles_mention_str = (
-                ", ".join(r.mention for r in selected_roles) if selected_roles else "Everyone"
-            )
-            created_at_str = now.strftime("%Y-%m-%d %H:%M")
-            created_at_unix = int(now.timestamp())
-            created_at_relative = f"<t:{created_at_unix}:R>"
-
-            success_msg = format_message(
-                success_template,
-                name=name,
-                hex=hex_display,
-                city=city,
-                code=code,
-                roles=roles_str,
-                roles_mention=roles_mention_str,
-                creator=member.display_name,
-                creator_mention=member.mention,
-                created_at=created_at_str,
-                created_at_relative=created_at_relative,
-            )
-            await interaction.response.send_message(success_msg, ephemeral=True)
-        else:
-            # Acknowledge interaction without visible message
-            await interaction.response.defer(ephemeral=True)
-
-        # Send notification if configured
-        await self._send_add_notification(
-            interaction.guild,
-            config,
-            name=name,
-            hex_display=hex_display,
+        await handle_stockpile_add(
+            cog=self,
+            interaction=interaction,
+            hex=hex,
             city=city,
+            name=name,
             code=code,
-            roles=selected_roles,
-            creator=member,
-            created_at=now,
+            role1=role1,
+            role2=role2,
+            role3=role3,
         )
-
-        # Update pinned message if enabled
-        await self._update_pinned_message(interaction.guild)
 
     async def _handle_stockpile_show(
         self,
@@ -1336,157 +630,7 @@ class StockpileCog(GuildCommandCog):
             hex (str | None): Optional hex filter
             city (str | None): Optional city filter
         """
-        if not interaction.guild:
-            return
-
-        if not await self._is_cog_enabled(interaction.guild.id):
-            await interaction.response.send_message("This feature is not enabled.", ephemeral=True)
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        # Check if command is used in the correct channel
-        if not await self._check_channel(interaction, config):
-            return
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        user_role_ids = [role.id for role in member.roles]
-
-        async with self.bot.database.session() as session:
-            service = StockpileService(session=session)
-            stockpiles = await service.get_accessible_stockpiles(
-                guild_id=interaction.guild.id,
-                user_role_ids=user_role_ids,
-                hex_key=hex,
-                city=city,
-            )
-
-        if not stockpiles:
-            hex_display = get_hex_display_name(hex) if hex else "all hexes"
-            city_display = city or "all cities"
-
-            empty_embed_config = config.get(ConfigKey.SHOW_EMPTY_EMBED)
-            if empty_embed_config:
-                # Build empty embed
-                context = PlaceholderContext(
-                    guild=interaction.guild,
-                    member=member,
-                    extra_data={"hex": hex_display, "city": city_display},
-                )
-                embed_config = EmbedConfig(**empty_embed_config)
-                embed = build_embed(embed_config, context)
-                await interaction.response.send_message(embed=embed, ephemeral=True)
-            else:
-                await interaction.response.send_message(
-                    f"No stockpiles found at **{hex_display}** - **{city_display}**",
-                    ephemeral=True,
-                )
-            return
-
-        if config.get(ConfigKey.SHOW_MODE) == ShowMode.COMPACT:
-            await self._send_compact_show(
-                interaction=interaction,
-                config=config,
-                stockpiles=list(stockpiles),
-            )
-            return
-
-        # Get embed configuration
-        location_embed_config = config.get(ConfigKey.SHOW_LOCATION_EMBED)
-        if not location_embed_config:
-            await interaction.response.send_message("Show command not configured.", ephemeral=True)
-            return
-
-        # Get optional header template
-        header_template = config.get(ConfigKey.SHOW_HEADER_TEXT)
-
-        # Group stockpiles by location
-        grouped = group_stockpiles_by_location(list(stockpiles))
-
-        # Build messages: each location gets optional header + stockpile embeds
-        # We'll collect (content, embeds) tuples to send
-        messages: list[tuple[str | None, list[discord.Embed]]] = []
-
-        for (hex_key, city_name), location_stockpiles in grouped.items():
-            hex_display = get_hex_display_name(hex_key)
-
-            # Build header if configured
-            header = None
-            if header_template:
-                header = format_message(
-                    header_template,
-                    hex=hex_display,
-                    city=city_name,
-                    count=len(location_stockpiles),
-                )
-
-            # Build embeds for stockpiles at this location
-            location_embeds: list[discord.Embed] = []
-            for stockpile in location_stockpiles:
-                stockpile_data = build_stockpile_placeholder_data(
-                    stockpile, hex_display, interaction.guild
-                )
-                context = PlaceholderContext(
-                    guild=interaction.guild,
-                    member=member,
-                    extra_data=stockpile_data,
-                )
-                embed_config = EmbedConfig(**location_embed_config)
-                embed = build_embed(embed_config, context)
-                location_embeds.append(embed)
-
-            # Add to messages (header only on first batch for this location)
-            # Split into batches of 10 embeds max
-            for i in range(0, len(location_embeds), 10):
-                batch = location_embeds[i : i + 10]
-                # Only include header on the first batch for this location
-                batch_header = header if i == 0 else None
-                messages.append((batch_header, batch))
-
-        # Send all messages
-        first_message = True
-        for header, embeds in messages:
-            if first_message:
-                await interaction.response.send_message(
-                    content=header or "", embeds=embeds, ephemeral=True
-                )
-                first_message = False
-            else:
-                await interaction.followup.send(content=header or "", embeds=embeds, ephemeral=True)
-
-    async def _send_compact_show(
-        self,
-        interaction: discord.Interaction,
-        config: dict[str, Any],
-        stockpiles: list[Stockpile],
-    ) -> None:
-        """Answer the show command with a single list embed (compact mode).
-
-        Only name and code per stockpile, optionally grouped under a location
-        header, so many stockpiles stay readable in one ephemeral message.
-
-        Args:
-            interaction (discord.Interaction): Discord interaction
-            config (dict[str, Any]): Cog configuration
-            stockpiles (list[Stockpile]): Stockpiles the member may view
-        """
-        if not interaction.guild:
-            return
-
-        item_template = config.get(ConfigKey.SHOW_COMPACT_ITEM_TEXT) or "{name} - `{code}`"
-        embed = format_stockpile_list(
-            stockpiles,
-            config.get(ConfigKey.SHOW_COMPACT_HEADER_TEXT),
-            item_template,
-            interaction.guild,
-            get_hex_display_name,
-        )
-        if embed is None:
-            return
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await handle_stockpile_show(cog=self, interaction=interaction, hex=hex, city=city)
 
     async def _handle_stockpile_delete(
         self,
@@ -1503,132 +647,9 @@ class StockpileCog(GuildCommandCog):
             city (str): City name
             name (str): Stockpile name
         """
-        if not interaction.guild:
-            return
-
-        if not await self._is_cog_enabled(interaction.guild.id):
-            await interaction.response.send_message("This feature is not enabled.", ephemeral=True)
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        # Check if command is used in the correct channel
-        if not await self._check_channel(interaction, config):
-            return
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check delete permission
-        delete_roles = config.get(ConfigKey.DELETE_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=delete_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        async with self.bot.database.session() as session:
-            service = StockpileService(session=session)
-
-            # Holding a delete role is enough: no view-role check, so a
-            # stockpile whose view role nobody holds anymore can still be removed
-            stockpile = await service.get_by_location_and_name(
-                guild_id=interaction.guild.id,
-                hex_key=hex,
-                city=city,
-                name=name,
-            )
-
-            if not stockpile:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Not found.",
-                    ephemeral=True,
-                )
-                return
-
-            # Capture stockpile data BEFORE deletion for notification
-            stockpile_code = stockpile.code
-            stockpile_view_roles = stockpile.view_roles.copy()
-            stockpile_created_by = stockpile.created_by
-            stockpile_created_at = stockpile.created_at
-
-            # Now delete
-            deleted = await service.delete(stockpile.id, interaction.guild.name)
-            await session.commit()
-        self._name_rows.invalidate(interaction.guild.id)
-
-        if not deleted:
-            await interaction.response.send_message(
-                config.get(ConfigKey.NOT_FOUND_TEXT) or "Not found.",
-                ephemeral=True,
-            )
-            return
-
-        hex_display = get_hex_display_name(hex)
-
-        # Send success message (if configured)
-        success_template = config.get(ConfigKey.DELETE_SUCCESS_TEXT)
-        if success_template:
-            # Format roles and creator for delete success message
-            role_names = []
-            for role_id in stockpile_view_roles:
-                role = interaction.guild.get_role(role_id)
-                role_names.append(role.name if role else f"Unknown({role_id})")
-            roles_str = ", ".join(role_names) if role_names else "Everyone"
-            roles_mention_str = (
-                ", ".join(f"<@&{role_id}>" for role_id in stockpile_view_roles)
-                if stockpile_view_roles
-                else "Everyone"
-            )
-
-            creator_member = interaction.guild.get_member(stockpile_created_by)
-            creator_str = (
-                creator_member.display_name
-                if creator_member
-                else f"Unknown({stockpile_created_by})"
-            )
-            creator_mention_str = f"<@{stockpile_created_by}>"
-
-            created_at_str = stockpile_created_at.strftime("%Y-%m-%d %H:%M")
-            created_at_unix = utc_timestamp(stockpile_created_at)
-            created_at_relative = f"<t:{created_at_unix}:R>"
-
-            success_msg = format_message(
-                success_template,
-                name=name,
-                hex=hex_display,
-                city=city,
-                code=stockpile_code,
-                roles=roles_str,
-                roles_mention=roles_mention_str,
-                creator=creator_str,
-                creator_mention=creator_mention_str,
-                created_at=created_at_str,
-                created_at_relative=created_at_relative,
-            )
-            await interaction.response.send_message(success_msg, ephemeral=True)
-        else:
-            # Acknowledge interaction without visible message
-            await interaction.response.defer(ephemeral=True)
-
-        # Send notification if configured
-        await self._send_delete_notification(
-            interaction.guild,
-            config,
-            name=name,
-            hex_display=hex_display,
-            city=city,
-            code=stockpile_code,
-            view_role_ids=stockpile_view_roles,
-            created_by=stockpile_created_by,
-            created_at=stockpile_created_at,
-            deleted_by=member,
+        await handle_stockpile_delete(
+            cog=self, interaction=interaction, hex=hex, city=city, name=name
         )
-
-        # Update pinned message if enabled
-        await self._update_pinned_message(interaction.guild)
 
     async def _handle_stockpile_edit(
         self,
@@ -1640,10 +661,6 @@ class StockpileCog(GuildCommandCog):
     ) -> None:
         """Handle stockpile edit command.
 
-        Identifies the stockpile by name. If more than one stockpile shares
-        that name (across different locations), hex and city are required
-        to disambiguate.
-
         Args:
             interaction (discord.Interaction): Discord interaction
             stockpile_name (str): Stockpile name to edit
@@ -1651,161 +668,14 @@ class StockpileCog(GuildCommandCog):
             hex (str | None): Hex key, required only to disambiguate
             city (str | None): City name, required only to disambiguate
         """
-        if not interaction.guild:
-            return
-
-        if not await self._is_cog_enabled(interaction.guild.id):
-            await interaction.response.send_message("This feature is not enabled.", ephemeral=True)
-            return
-
-        config = await self._get_config(interaction.guild.id)
-
-        # Check if command is used in the correct channel
-        if not await self._check_channel(interaction, config):
-            return
-
-        member = interaction.user
-        if not isinstance(member, discord.Member):
-            return
-
-        # Check edit permission
-        edit_roles = config.get(ConfigKey.EDIT_ROLES) or []
-        if not has_any_of_roles(member=member, role_ids=edit_roles):
-            await interaction.response.send_message(
-                config.get(ConfigKey.NO_PERMISSION_TEXT) or "No permission.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate new code format
-        if not validate_code(code):
-            await interaction.response.send_message(
-                config.get(ConfigKey.INVALID_CODE_TEXT) or "Invalid code.",
-                ephemeral=True,
-            )
-            return
-
-        async with self.bot.database.session() as session:
-            service = StockpileService(session=session)
-
-            # Find stockpile(s) matching the name, narrowing by hex/city if given.
-            # Holding an edit role is enough: no view-role check (see delete)
-            candidates = list(
-                await service.get_all_by_guild_and_name(
-                    guild_id=interaction.guild.id,
-                    name=stockpile_name,
-                )
-            )
-            if hex is not None or city is not None:
-                candidates = [
-                    s
-                    for s in candidates
-                    if (hex is None or s.hex_key == hex) and (city is None or s.city == city)
-                ]
-
-            if not candidates:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Not found.",
-                    ephemeral=True,
-                )
-                return
-
-            if len(candidates) > 1:
-                ambiguous_template = (
-                    config.get(ConfigKey.AMBIGUOUS_STOCKPILE_TEXT)
-                    or "Multiple stockpiles named **{name}** exist. Please specify hex and city."
-                )
-                await interaction.response.send_message(
-                    format_message(ambiguous_template, name=stockpile_name),
-                    ephemeral=True,
-                )
-                return
-
-            stockpile = candidates[0]
-
-            stockpile_hex_key = stockpile.hex_key
-            stockpile_city = stockpile.city
-            stockpile_view_roles = stockpile.view_roles.copy()
-            stockpile_created_by = stockpile.created_by
-            stockpile_created_at = stockpile.created_at
-
-            updated = await service.update_code(
-                stockpile_id=stockpile.id,
-                code=code,
-                guild_name=interaction.guild.name,
-            )
-            await session.commit()
-        self._name_rows.invalidate(interaction.guild.id)
-
-        if not updated:
-            await interaction.response.send_message(
-                config.get(ConfigKey.NOT_FOUND_TEXT) or "Not found.",
-                ephemeral=True,
-            )
-            return
-
-        hex_display = get_hex_display_name(stockpile_hex_key)
-
-        # Send success message (if configured)
-        success_template = config.get(ConfigKey.EDIT_SUCCESS_TEXT)
-        if success_template:
-            role_names = []
-            for role_id in stockpile_view_roles:
-                role = interaction.guild.get_role(role_id)
-                role_names.append(role.name if role else f"Unknown({role_id})")
-            roles_str = ", ".join(role_names) if role_names else "Everyone"
-            roles_mention_str = (
-                ", ".join(f"<@&{role_id}>" for role_id in stockpile_view_roles)
-                if stockpile_view_roles
-                else "Everyone"
-            )
-
-            creator_member = interaction.guild.get_member(stockpile_created_by)
-            creator_str = (
-                creator_member.display_name
-                if creator_member
-                else f"Unknown({stockpile_created_by})"
-            )
-            creator_mention_str = f"<@{stockpile_created_by}>"
-
-            created_at_str = stockpile_created_at.strftime("%Y-%m-%d %H:%M")
-            created_at_unix = utc_timestamp(stockpile_created_at)
-            created_at_relative = f"<t:{created_at_unix}:R>"
-
-            success_msg = format_message(
-                success_template,
-                name=stockpile_name,
-                hex=hex_display,
-                city=stockpile_city,
-                code=code,
-                roles=roles_str,
-                roles_mention=roles_mention_str,
-                creator=creator_str,
-                creator_mention=creator_mention_str,
-                created_at=created_at_str,
-                created_at_relative=created_at_relative,
-            )
-            await interaction.response.send_message(success_msg, ephemeral=True)
-        else:
-            # Acknowledge interaction without visible message
-            await interaction.response.defer(ephemeral=True)
-
-        # Send notification if configured
-        await self._send_edit_notification(
-            interaction.guild,
-            config,
-            name=stockpile_name,
-            hex_display=hex_display,
-            city=stockpile_city,
+        await handle_stockpile_edit(
+            cog=self,
+            interaction=interaction,
+            stockpile_name=stockpile_name,
             code=code,
-            view_role_ids=stockpile_view_roles,
-            created_by=stockpile_created_by,
-            created_at=stockpile_created_at,
-            edited_by=member,
+            hex=hex,
+            city=city,
         )
-
-        # Update pinned message if enabled
-        await self._update_pinned_message(interaction.guild)
 
 
 async def setup(bot: DiscordBot) -> None:

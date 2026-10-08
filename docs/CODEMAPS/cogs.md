@@ -331,18 +331,36 @@ Includes options for vote requirements, expiration hours, notification channels.
 
 ---
 
-## Stockpile Cog (NEW)
+## Stockpile Cog
 
 **File:** `discord_bot/stockpile/cog.py`
-**Class:** `StockpileCog(commands.Cog)`
+**Class:** `StockpileCog(GuildCommandCog)`
 
 ### Commands
 
 ```python
-/stockpile_add <hex_key> <city> <name> <code> [roles...]  # Add stockpile
-/stockpile_show [role_filter]                              # List stockpiles
-/stockpile_delete <stockpile_id>                           # Remove stockpile
+/stockpile_add <hex> <city> <stockpile_name> <code> <role1> [role2] [role3]  # Add stockpile
+/stockpile_show [hex] [city]                                                  # List stockpiles
+/stockpile_delete <hex> <city> <stockpile_name>                               # Remove stockpile
+/stockpile_edit <stockpile_name> <code> [hex] [city]                          # Change the code
 ```
+
+Command names come from the guild configuration (see `STOCKPILE_COMMANDS`).
+
+### Package layout
+
+The cog only keeps the per-guild command registration, the lifecycle hooks
+and the shared state (creation/pinned locks, the autocomplete name-row cache);
+everything else receives the cog through the `StockpileCogHandlers` protocol
+in `cog_protocol.py`, so the handler modules never import the cog back:
+
+| Module | Contents |
+|--------|----------|
+| `handlers/common.py` | `authorize_command` (enabled, channel, role checks every command starts with), `format_stored_stockpile_message` (delete/edit success text) |
+| `handlers/add.py`, `show.py`, `delete.py`, `edit.py` | One `handle_stockpile_*` per command; the cog's `_handle_stockpile_*` methods delegate to them |
+| `autocomplete.py` | Hex/city choices from `load_hex_cities()`, role choices from `ALLOWED_VIEW_ROLES`, name choices from the cached name rows (`get_name_rows`) |
+| `notifications.py` | `send_add/delete/edit_notification`: configured embed posted to the command channel |
+| `pinned.py` | `update_pinned_message` / `delete_pinned_message`: the board listing every stockpile, reposted and stored in config (`PINNED_MESSAGE_ID`/`PINNED_CHANNEL_ID`) |
 
 ### Data Models
 
