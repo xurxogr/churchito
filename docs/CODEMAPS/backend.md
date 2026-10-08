@@ -153,7 +153,17 @@ request.session = {
 
 ### Config Router
 
-**File:** `discord_bot/web/routers/config.py`
+**File:** `discord_bot/web/routers/config.py` — the routes, the guild access
+dependency and the settings-partial rendering. The non-HTTP logic lives next
+to the router:
+
+- `discord_bot/web/config_forms.py` — `convert_form_value` / `parse_int`: form
+  strings → typed values (bounded JSON for TABLE/EMBED/EMBED_SECTIONS).
+- `discord_bot/web/config_validation.py` — `prepare_option_value` (lock check →
+  conversion → guild checks), `validate_channel_permissions`,
+  `validate_manageable_roles`.
+- `discord_bot/web/cog_notifications.py` — `notify_cog_config_changed` /
+  `notify_cog_toggled` (+ `cog_apply_error`).
 
 The cog settings partial is assembled by pure builders in
 `discord_bot/web/views/cog_settings.py` (channel/role dropdown sources, locked
@@ -165,13 +175,13 @@ the bot only checks membership of (admin/mod roles, affected/excluded roles, rul
 triggers) and `assignable_roles` (below the bot's top role) for options whose
 roles the bot assigns or removes. An option — or a table role column — opts into
 the restricted list with `manageable_only=True` on its `ConfigOption`, and the
-save endpoints enforce it server-side (`_validate_manageable_roles` rejects roles
+save endpoints enforce it server-side (`validate_manageable_roles` rejects roles
 at or above the bot's top role by name); `tests/common/test_role_option_scope.py`
 classifies every role option.
 
 After a save or toggle is committed, the router calls the cog's
 `on_config_changed` / `on_cog_toggled`. If that callback raises (e.g. a command
-sync fails), `_notify_cog_config_changed` / `_notify_cog_toggled` log the traceback
+sync fails), `notify_cog_config_changed` / `notify_cog_toggled` log the traceback
 and return a message that is rendered in the partial's error alert ("Saved, but the
 bot could not apply the change: …"), so the dashboard never reports a change as
 applied when the bot could not apply it.

@@ -14,9 +14,10 @@ from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
+from discord_bot.web.cog_notifications import notify_cog_config_changed, notify_cog_toggled
+from discord_bot.web.config_forms import convert_form_value
+from discord_bot.web.config_validation import prepare_option_value
 from discord_bot.web.routers.config import (
-    _convert_form_value,
-    _prepare_option_value,
     cog_settings,
     guild_config,
     toggle_cog,
@@ -420,7 +421,7 @@ class TestToggleCog:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_toggled",
+                "discord_bot.web.routers.config.notify_cog_toggled",
                 new_callable=AsyncMock,
                 return_value=None,
             ) as notify,
@@ -542,7 +543,7 @@ class TestUpdateLockedOption:
             ),
             patch("discord_bot.web.routers.config.ConfigService", return_value=service),
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
             ) as mock_notify,
             patch(
@@ -590,7 +591,7 @@ class TestUpdateLockedOption:
             ),
             patch("discord_bot.web.routers.config.ConfigService", return_value=service),
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -839,19 +840,17 @@ class TestUpdateOptionError:
 
 
 class TestNotifyCogConfigChanged:
-    """Tests for _notify_cog_config_changed."""
+    """Tests for notify_cog_config_changed."""
 
     async def test_bot_is_none(
         self,
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when bot is None."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_config_request.app.state.bot = None
 
         # Should not fail
-        await _notify_cog_config_changed(
+        await notify_cog_config_changed(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -863,12 +862,10 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when guild doesn't exist."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_config_request.app.state.bot.get_guild.return_value = None
 
         # Should not fail
-        await _notify_cog_config_changed(
+        await notify_cog_config_changed(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -880,8 +877,6 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it calls on_config_changed when cog exists."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_guild = MagicMock()
         mock_cog = MagicMock()
         mock_cog.on_config_changed = AsyncMock()
@@ -889,7 +884,7 @@ class TestNotifyCogConfigChanged:
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        await _notify_cog_config_changed(
+        await notify_cog_config_changed(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -903,8 +898,6 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it handles exceptions in on_config_changed."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_guild = MagicMock()
         mock_cog = MagicMock()
         mock_cog.on_config_changed = AsyncMock(side_effect=Exception("Test error"))
@@ -912,9 +905,9 @@ class TestNotifyCogConfigChanged:
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        with patch("discord_bot.web.routers.config.logger") as mock_logger:
+        with patch("discord_bot.web.cog_notifications.logger") as mock_logger:
             # Should not fail
-            await _notify_cog_config_changed(
+            await notify_cog_config_changed(
                 request=mock_config_request,
                 guild_id=123,
                 cog_name="test_cog",
@@ -928,14 +921,12 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """A successful callback yields no error message."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_cog = MagicMock()
         mock_cog.on_config_changed = AsyncMock()
         mock_config_request.app.state.bot.get_guild.return_value = MagicMock()
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        result = await _notify_cog_config_changed(
+        result = await notify_cog_config_changed(
             request=mock_config_request, guild_id=123, cog_name="test_cog", keys=["k"]
         )
 
@@ -946,14 +937,12 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """A failing callback yields a user-facing message that names the cause."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_cog = MagicMock()
         mock_cog.on_config_changed = AsyncMock(side_effect=RuntimeError("sync failed"))
         mock_config_request.app.state.bot.get_guild.return_value = MagicMock()
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        result = await _notify_cog_config_changed(
+        result = await notify_cog_config_changed(
             request=mock_config_request, guild_id=123, cog_name="test_cog", keys=["k"]
         )
 
@@ -966,14 +955,12 @@ class TestNotifyCogConfigChanged:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when cog doesn't exist."""
-        from discord_bot.web.routers.config import _notify_cog_config_changed
-
         mock_guild = MagicMock()
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = None
 
         # Should not fail
-        await _notify_cog_config_changed(
+        await notify_cog_config_changed(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -982,19 +969,17 @@ class TestNotifyCogConfigChanged:
 
 
 class TestNotifyCogToggled:
-    """Tests for _notify_cog_toggled."""
+    """Tests for notify_cog_toggled."""
 
     async def test_bot_is_none(
         self,
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when bot is None."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_config_request.app.state.bot = None
 
         # Should not fail
-        await _notify_cog_toggled(
+        await notify_cog_toggled(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -1006,12 +991,10 @@ class TestNotifyCogToggled:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when guild doesn't exist."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_config_request.app.state.bot.get_guild.return_value = None
 
         # Should not fail
-        await _notify_cog_toggled(
+        await notify_cog_toggled(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -1023,8 +1006,6 @@ class TestNotifyCogToggled:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it calls on_cog_toggled when cog exists."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_guild = MagicMock()
         mock_cog = MagicMock()
         mock_cog.on_cog_toggled = AsyncMock()
@@ -1032,7 +1013,7 @@ class TestNotifyCogToggled:
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        await _notify_cog_toggled(
+        await notify_cog_toggled(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -1046,8 +1027,6 @@ class TestNotifyCogToggled:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it handles exceptions in on_cog_toggled."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_guild = MagicMock()
         mock_cog = MagicMock()
         mock_cog.on_cog_toggled = AsyncMock(side_effect=Exception("Test error"))
@@ -1055,9 +1034,9 @@ class TestNotifyCogToggled:
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        with patch("discord_bot.web.routers.config.logger") as mock_logger:
+        with patch("discord_bot.web.cog_notifications.logger") as mock_logger:
             # Should not fail
-            await _notify_cog_toggled(
+            await notify_cog_toggled(
                 request=mock_config_request,
                 guild_id=123,
                 cog_name="test_cog",
@@ -1071,14 +1050,12 @@ class TestNotifyCogToggled:
         mock_config_request: MagicMock,
     ) -> None:
         """A failing callback yields a user-facing message that names the cause."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_cog = MagicMock()
         mock_cog.on_cog_toggled = AsyncMock(side_effect=RuntimeError("sync failed"))
         mock_config_request.app.state.bot.get_guild.return_value = MagicMock()
         mock_config_request.app.state.bot.get_cog.return_value = mock_cog
 
-        result = await _notify_cog_toggled(
+        result = await notify_cog_toggled(
             request=mock_config_request, guild_id=123, cog_name="test_cog", enabled=True
         )
 
@@ -1090,14 +1067,12 @@ class TestNotifyCogToggled:
         mock_config_request: MagicMock,
     ) -> None:
         """Test that it doesn't fail when cog doesn't exist."""
-        from discord_bot.web.routers.config import _notify_cog_toggled
-
         mock_guild = MagicMock()
         mock_config_request.app.state.bot.get_guild.return_value = mock_guild
         mock_config_request.app.state.bot.get_cog.return_value = None
 
         # Should not fail
-        await _notify_cog_toggled(
+        await notify_cog_toggled(
             request=mock_config_request,
             guild_id=123,
             cog_name="test_cog",
@@ -1140,7 +1115,7 @@ class TestCogApplyErrorsSurfaced:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
                 return_value=self.APPLY_ERROR,
             ),
@@ -1183,7 +1158,7 @@ class TestCogApplyErrorsSurfaced:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
                 return_value=self.APPLY_ERROR,
             ),
@@ -1216,7 +1191,7 @@ class TestCogApplyErrorsSurfaced:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_toggled",
+                "discord_bot.web.routers.config.notify_cog_toggled",
                 new_callable=AsyncMock,
                 return_value=self.APPLY_ERROR,
             ),
@@ -1248,7 +1223,9 @@ class TestChannelPermissionValidation:
                 return_value=mock_schema_service,
             ),
             patch("discord_bot.web.routers.config.ConfigService") as mock_config_service_class,
-            patch("discord_bot.web.routers.config._validate_channel_permissions") as mock_validate,
+            patch(
+                "discord_bot.web.config_validation.validate_channel_permissions"
+            ) as mock_validate,
         ):
             mock_config_service = MagicMock()
             mock_config_service.get_all_config = AsyncMock(return_value={})
@@ -1303,12 +1280,12 @@ class TestToggleCogInvalidCog:
 
 
 class TestConvertFormValueTable:
-    """Tests for _convert_form_value with TABLE type."""
+    """Tests for convert_form_value with TABLE type."""
 
     def test_table_valid_json_list(self) -> None:
         """Test conversion of valid JSON as list."""
         value = '[{"key": "value"}]'
-        result = _convert_form_value(value, ConfigOptionType.TABLE)
+        result = convert_form_value(value, ConfigOptionType.TABLE)
         assert result == [{"key": "value"}]
 
     def test_table_json_too_large(self) -> None:
@@ -1318,19 +1295,19 @@ class TestConvertFormValueTable:
         assert len(large_value) > 100_000
 
         with pytest.raises(ValueError, match="too large"):
-            _convert_form_value(large_value, ConfigOptionType.TABLE)
+            convert_form_value(large_value, ConfigOptionType.TABLE)
 
     def test_table_invalid_json(self) -> None:
         """Test that invalid JSON raises ValueError."""
         value = "not valid json {"
         with pytest.raises(ValueError, match="not valid JSON"):
-            _convert_form_value(value, ConfigOptionType.TABLE)
+            convert_form_value(value, ConfigOptionType.TABLE)
 
     def test_table_not_a_list(self) -> None:
         """Test that JSON that is not a list raises ValueError."""
         value = '{"key": "value"}'
         with pytest.raises(ValueError, match="must be a list"):
-            _convert_form_value(value, ConfigOptionType.TABLE)
+            convert_form_value(value, ConfigOptionType.TABLE)
 
     def test_table_with_columns_filters_keys(self) -> None:
         """Test that invalid keys are filtered according to columns."""
@@ -1345,7 +1322,7 @@ class TestConvertFormValueTable:
         )
         value = '[{"valid_key": "v1", "invalid_key": "v2", "another_key": "v3"}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"valid_key": "v1", "another_key": "v3"}]
 
@@ -1362,7 +1339,7 @@ class TestConvertFormValueTable:
         )
         value = '[{"role_id": "123456", "name": "Test"}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"role_id": 123456, "name": "Test"}]
 
@@ -1378,7 +1355,7 @@ class TestConvertFormValueTable:
         )
         value = '[{"channel_id": "789012"}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"channel_id": 789012}]
 
@@ -1395,7 +1372,7 @@ class TestConvertFormValueTable:
         )
         value = '[{"role_id": "not_a_number", "name": "Test"}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"name": "Test"}]
 
@@ -1412,7 +1389,7 @@ class TestConvertFormValueTable:
         # JSON with number already as int
         value = '[{"role_id": 123456}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"role_id": 123456}]
 
@@ -1428,18 +1405,18 @@ class TestConvertFormValueTable:
         )
         value = '[{"name": "valid"}, "invalid_row", {"name": "also_valid"}]'
 
-        result = _convert_form_value(value, ConfigOptionType.TABLE, option)
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
 
         assert result == [{"name": "valid"}, {"name": "also_valid"}]
 
 
 class TestConvertFormValueEmbed:
-    """Tests for _convert_form_value with EMBED type."""
+    """Tests for convert_form_value with EMBED type."""
 
     def test_embed_valid_json_dict(self) -> None:
         """Test conversion of valid JSON as dictionary."""
         value = '{"title": "My Embed", "color": "#ff0000"}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result == {"title": "My Embed", "color": "#ff0000"}
 
     def test_embed_json_too_large(self) -> None:
@@ -1450,24 +1427,24 @@ class TestConvertFormValueEmbed:
         assert len(large_value) > 100_000
 
         with pytest.raises(ValueError, match="too large"):
-            _convert_form_value(large_value, ConfigOptionType.EMBED)
+            convert_form_value(large_value, ConfigOptionType.EMBED)
 
     def test_embed_invalid_json(self) -> None:
         """Test that invalid JSON raises ValueError."""
         value = "not valid json {"
         with pytest.raises(ValueError, match="not valid JSON"):
-            _convert_form_value(value, ConfigOptionType.EMBED)
+            convert_form_value(value, ConfigOptionType.EMBED)
 
     def test_embed_not_a_dict(self) -> None:
         """Test that JSON that is not a dictionary raises ValueError."""
         value = '["item1", "item2"]'
         with pytest.raises(ValueError, match="must be an object"):
-            _convert_form_value(value, ConfigOptionType.EMBED)
+            convert_form_value(value, ConfigOptionType.EMBED)
 
     def test_embed_filters_invalid_keys(self) -> None:
         """Test that invalid keys are filtered."""
         value = '{"title": "Test", "invalid_key": "value", "color": "#000"}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result == {"title": "Test", "color": "#000"}
         assert "invalid_key" not in result
 
@@ -1482,7 +1459,7 @@ class TestConvertFormValueEmbed:
             "footer_icon_url": "https://example.com/icon.png",
             "sections": []
         }"""
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result["title"] == "My Embed"
         assert result["color"] == "#ff0000"
         assert result["thumbnail_url"] == "https://example.com/thumb.png"
@@ -1494,7 +1471,7 @@ class TestConvertFormValueEmbed:
     def test_embed_sections_not_list_becomes_empty(self) -> None:
         """Test that sections that is not a list becomes empty list."""
         value = '{"title": "Test", "sections": "not a list"}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result["sections"] == []
 
     def test_embed_with_sections(self) -> None:
@@ -1507,7 +1484,7 @@ class TestConvertFormValueEmbed:
                 {"type": "progress", "value_key": "health", "max_value": 100}
             ]
         }"""
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result["title"] == "Statistics"
         assert len(result["sections"]) == 3
         assert result["sections"][0]["type"] == "header"
@@ -1517,14 +1494,14 @@ class TestConvertFormValueEmbed:
     def test_embed_url_empty_after_strip(self) -> None:
         """Test that URL empty after strip is ignored."""
         value = '{"title": "Test", "thumbnail_url": "   "}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         # Should not have thumbnail_url since it's empty after strip
         assert "thumbnail_url" not in result or result.get("thumbnail_url") == "   "
 
     def test_embed_url_invalid_removed(self) -> None:
         """Test that invalid URL (not placeholder nor http) is removed."""
         value = '{"title": "Test", "thumbnail_url": "invalid_url", "image_url": "https://valid.com/img.png"}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         # Invalid URL should be removed
         assert "thumbnail_url" not in result
         # Valid URL should be kept
@@ -1533,36 +1510,36 @@ class TestConvertFormValueEmbed:
     def test_embed_url_placeholder_valid(self) -> None:
         """Test that placeholder URL is valid."""
         value = '{"title": "Test", "thumbnail_url": "{user_avatar}"}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED)
+        result = convert_form_value(value, ConfigOptionType.EMBED)
         assert result["thumbnail_url"] == "{user_avatar}"
 
 
 class TestConvertFormValueEmbedSections:
-    """Tests for _convert_form_value with EMBED_SECTIONS type."""
+    """Tests for convert_form_value with EMBED_SECTIONS type."""
 
     def test_embed_sections_list(self) -> None:
         """Test conversion of direct list."""
         value = '[{"type": "text", "content": "Hello"}]'
-        result = _convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
+        result = convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
         assert result == [{"type": "text", "content": "Hello"}]
 
     def test_embed_sections_dict_with_sections_key(self) -> None:
         """Test conversion of dict with 'sections' key."""
         value = '{"sections": [{"type": "text", "content": "Hello"}]}'
-        result = _convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
+        result = convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
         assert result == [{"type": "text", "content": "Hello"}]
 
     def test_embed_sections_not_list(self) -> None:
         """Test that value that is not a list raises ValueError."""
         value = '{"type": "text"}'
         with pytest.raises(ValueError, match="must be a list"):
-            _convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
+            convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
 
     def test_embed_sections_invalid_json(self) -> None:
         """Test that invalid JSON raises ValueError."""
         value = "not valid json {"
         with pytest.raises(ValueError, match="not valid JSON"):
-            _convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
+            convert_form_value(value, ConfigOptionType.EMBED_SECTIONS)
 
     def test_embed_sections_json_too_large(self) -> None:
         """Test that JSON too large raises ValueError."""
@@ -1570,7 +1547,7 @@ class TestConvertFormValueEmbedSections:
         assert len(large_value) > 100_000
 
         with pytest.raises(ValueError, match="too large"):
-            _convert_form_value(large_value, ConfigOptionType.EMBED_SECTIONS)
+            convert_form_value(large_value, ConfigOptionType.EMBED_SECTIONS)
 
 
 class TestPrepareOptionValueMalformedJson:
@@ -1596,7 +1573,7 @@ class TestPrepareOptionValueMalformedJson:
             option_type=ConfigOptionType.TABLE,
         )
 
-        value, error = _prepare_option_value(
+        value, error = prepare_option_value(
             request=self._make_request_without_bot(),
             guild_id=123,
             option=option,
@@ -1616,7 +1593,7 @@ class TestPrepareOptionValueMalformedJson:
             option_type=ConfigOptionType.EMBED,
         )
 
-        value, error = _prepare_option_value(
+        value, error = prepare_option_value(
             request=self._make_request_without_bot(),
             guild_id=123,
             option=option,
@@ -1630,7 +1607,7 @@ class TestPrepareOptionValueMalformedJson:
 
 
 class TestConvertFormValueDefault:
-    """Tests for _convert_form_value with unknown types."""
+    """Tests for convert_form_value with unknown types."""
 
     def test_unknown_type_returns_value_as_is(self) -> None:
         """Test that unknown type returns value unchanged."""
@@ -1639,7 +1616,7 @@ class TestConvertFormValueDefault:
 
         unknown_type = MagicMock()
         unknown_type.value = "unknown"
-        result = _convert_form_value("test_value", unknown_type)
+        result = convert_form_value("test_value", unknown_type)
         assert result == "test_value"
 
 
@@ -1653,7 +1630,7 @@ class TestConvertFormValueNumbers:
     def test_non_numeric_value_raises_value_error(self, option_type: ConfigOptionType) -> None:
         """A non-numeric string raises ValueError naming the value."""
         with pytest.raises(ValueError, match="abc"):
-            _convert_form_value("abc", option_type)
+            convert_form_value("abc", option_type)
 
     @pytest.mark.parametrize(
         "option_type", [ConfigOptionType.CHANNEL_LIST, ConfigOptionType.ROLE_LIST]
@@ -1661,13 +1638,13 @@ class TestConvertFormValueNumbers:
     def test_non_numeric_list_item_raises_value_error(self, option_type: ConfigOptionType) -> None:
         """A list with a non-numeric item raises ValueError naming the item."""
         with pytest.raises(ValueError, match="abc"):
-            _convert_form_value("123,abc", option_type)
+            convert_form_value("123,abc", option_type)
 
     @pytest.mark.parametrize("value", [5, True, None, ["1"], {"a": 1}])
     def test_non_string_value_raises_value_error(self, value: Any) -> None:
         """JSON values that are not strings are rejected before conversion."""
         with pytest.raises(ValueError, match="string"):
-            _convert_form_value(value, ConfigOptionType.BOOLEAN)
+            convert_form_value(value, ConfigOptionType.BOOLEAN)
 
 
 class TestUpdateOptionsBatch:
@@ -1716,7 +1693,7 @@ class TestUpdateOptionsBatch:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as mock_config_service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1919,7 +1896,7 @@ class TestUpdateOptionsBatch:
             ),
             patch("discord_bot.web.routers.config.ConfigService") as mock_config_service_class,
             patch(
-                "discord_bot.web.routers.config._notify_cog_config_changed",
+                "discord_bot.web.routers.config.notify_cog_config_changed",
                 new_callable=AsyncMock,
                 return_value=None,
             ) as mock_notify,

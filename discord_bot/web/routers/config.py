@@ -10,12 +10,13 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
-from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.embed_builder import COLOR_TAGS, GLOBAL_PLACEHOLDERS
 from discord_bot.common.utils.keyed_locks import KeyedLocks
 from discord_bot.i18n import get_i18n_service
+from discord_bot.web.cog_notifications import notify_cog_config_changed, notify_cog_toggled
+from discord_bot.web.config_validation import prepare_option_value
 from discord_bot.web.dependencies import (
     DbSession,
     RequireAuth,
@@ -449,7 +450,7 @@ async def toggle_cog(
         await session.commit()
 
         # Notify the cog of the change; report it if the bot could not apply it
-        apply_error = await _notify_cog_toggled(
+        apply_error = await notify_cog_toggled(
             request=request, guild_id=guild_id, cog_name=cog_name, enabled=new_state
         )
 
@@ -495,7 +496,7 @@ async def update_option(
         raise HTTPException(status_code=404, detail="Option not found")
 
     locked_options = get_locked_options(bot=request.app.state.bot, cog_name=cog_name)
-    converted_value, guild_error = _prepare_option_value(
+    converted_value, guild_error = prepare_option_value(
         request=request,
         guild_id=guild_id,
         option=option,
@@ -531,7 +532,7 @@ async def update_option(
     await session.commit()
 
     # Notify the cog that a configuration changed; report it if it could not apply it
-    apply_error = await _notify_cog_config_changed(
+    apply_error = await notify_cog_config_changed(
         request=request, guild_id=guild_id, cog_name=cog_name, keys=[key]
     )
 
@@ -608,7 +609,7 @@ async def update_options_batch(
             errors.append(f"Option '{key}' not found")
             continue
 
-        converted_value, guild_error = _prepare_option_value(
+        converted_value, guild_error = prepare_option_value(
             request=request,
             guild_id=guild_id,
             option=option,
@@ -632,7 +633,7 @@ async def update_options_batch(
 
     # Notify cog once with all changed keys; report it if it could not apply them
     if saved_keys:
-        apply_error = await _notify_cog_config_changed(
+        apply_error = await notify_cog_config_changed(
             request=request,
             guild_id=guild_id,
             cog_name=cog_name,
@@ -650,451 +651,3 @@ async def update_options_batch(
         user=user,
         error=error_message,
     )
-
-
-def _cog_apply_error(*, cog_name: str, callback: str, error: Exception) -> str:
-    """Log a failed cog callback and build the message shown in the dashboard.
-
-    The change is already committed at this point, so the message makes clear
-    that the value was saved but the bot could not apply it yet.
-
-    Args:
-        cog_name (str): Cog name
-        callback (str): Name of the cog method that raised
-        error (Exception): Exception raised by the callback
-
-    Returns:
-        str: User-facing error message
-    """
-    logger.error(f"Error in {callback} of {cog_name}: {error}", exc_info=error)
-    return (
-        f"Saved, but the bot could not apply the change: {error}. "
-        "It will be retried when the bot restarts; check the bot logs for details."
-    )
-
-
-async def _notify_cog_config_changed(
-    request: Request, guild_id: int, cog_name: str, keys: list[str]
-) -> str | None:
-    """Notify a cog that configurations changed.
-
-    If the cog implements the `on_config_changed` method, it will be called with
-    the guild_id and the keys that changed. The cog decides what to do.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        cog_name (str): Cog name
-        keys (list[str]): List of configuration keys that changed
-
-    Returns:
-        str | None: Error message when the cog failed to apply the change, else None
-    """
-    bot = request.app.state.bot
-    if not bot:
-        return None
-
-    guild = bot.get_guild(guild_id)
-    if not guild:
-        return None
-
-    # Find the cog by name (convert snake_case to CamelCase + Cog)
-    # For example: "verification" -> "VerificationCog"
-    cog_class_name = cog_name.title().replace("_", "") + "Cog"
-    cog = bot.get_cog(cog_class_name)
-
-    if not cog:
-        return None
-
-    try:
-        await cog.on_config_changed(guild=guild, keys=keys)
-    except Exception as e:
-        return _cog_apply_error(cog_name=cog_name, callback="on_config_changed", error=e)
-    return None
-
-
-async def _notify_cog_toggled(
-    request: Request, guild_id: int, cog_name: str, enabled: bool
-) -> str | None:
-    """Notify a cog that it was enabled or disabled.
-
-    If the cog implements the `on_cog_toggled` method, it will be called with
-    the guild and the new state.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        cog_name (str): Cog name
-        enabled (bool): True if enabled, False if disabled
-
-    Returns:
-        str | None: Error message when the cog failed to apply the change, else None
-    """
-    bot = request.app.state.bot
-    if not bot:
-        return None
-
-    guild = bot.get_guild(guild_id)
-    if not guild:
-        return None
-
-    cog_class_name = cog_name.title().replace("_", "") + "Cog"
-    cog = bot.get_cog(cog_class_name)
-
-    if not cog:
-        return None
-
-    try:
-        await cog.on_cog_toggled(guild=guild, enabled=enabled)
-    except Exception as e:
-        return _cog_apply_error(cog_name=cog_name, callback="on_cog_toggled", error=e)
-    return None
-
-
-def _validate_channel_permissions(request: Request, guild_id: int, channel_id: int) -> str | None:
-    """Validate that the bot has permissions to send messages in a channel.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        channel_id (int): Channel ID
-
-    Returns:
-        str | None: Error message or None if has permissions
-    """
-    bot = request.app.state.bot
-    if not bot:
-        return None  # Cannot validate without bot
-
-    guild = bot.get_guild(guild_id)
-    if not guild:
-        return None  # Cannot validate without guild
-
-    channel = guild.get_channel(channel_id)
-    if not channel:
-        return f"Channel with ID {channel_id} not found"
-
-    # Get bot permissions in the channel
-    bot_member = guild.get_member(bot.user.id)
-    if not bot_member:
-        return None  # Cannot validate
-
-    permissions = channel.permissions_for(bot_member)
-    if not permissions.send_messages:
-        return (
-            f"The bot doesn't have permission to send messages in #{channel.name}. "
-            f"Add the 'Send Messages' permission to the bot in that channel."
-        )
-
-    return None
-
-
-def _manageable_role_ids(option: ConfigOption, value: Any) -> list[int]:
-    """Collect the role IDs in ``value`` that the bot must be able to manage.
-
-    Args:
-        option (ConfigOption): Option being saved
-        value (Any): Converted value (int, list of ints or table rows)
-
-    Returns:
-        list[int]: Role IDs to check against the bot's hierarchy (empty when N/A)
-    """
-    if option.option_type == ConfigOptionType.TABLE:
-        columns = [
-            col["key"]
-            for col in option.columns or []
-            if col.get("type") == "role" and col.get("manageable_only")
-        ]
-        rows = value if isinstance(value, list) else []
-        raw = [row.get(col) for row in rows if isinstance(row, dict) for col in columns]
-    elif not option.manageable_only:
-        return []
-    elif option.option_type == ConfigOptionType.ROLE:
-        raw = [value]
-    elif option.option_type == ConfigOptionType.ROLE_LIST:
-        raw = list(value) if isinstance(value, list) else []
-    else:
-        return []
-    ids: list[int] = []
-    for item in raw:
-        if isinstance(item, int):
-            ids.append(item)
-        elif isinstance(item, str) and item.strip().isdigit():
-            ids.append(int(item))  # Legacy string IDs in table rows
-        # Anything else (blank, junk) is left to the regular type validation
-    return ids
-
-
-def _validate_manageable_roles(
-    request: Request, guild_id: int, option: ConfigOption, value: Any
-) -> str | None:
-    """Reject roles the bot cannot assign or remove (at or above its top role).
-
-    Only applies to options (or table role columns) flagged ``manageable_only``;
-    unknown role IDs are left to the regular validation.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        option (ConfigOption): Option being saved
-        value (Any): Converted value
-
-    Returns:
-        str | None: Error message naming the offending roles, or None
-    """
-    bot = request.app.state.bot
-    guild = bot.get_guild(guild_id) if bot else None
-    if not guild:
-        return None  # Cannot validate without the bot's view of the guild
-
-    bot_top_role = guild.me.top_role
-    roles = (guild.get_role(rid) for rid in _manageable_role_ids(option=option, value=value))
-    too_high = [f"@{role.name}" for role in roles if role is not None and role >= bot_top_role]
-    if not too_high:
-        return None
-    return (
-        f"'{option.name}': the bot cannot manage {', '.join(too_high)}. "
-        f"Move the bot's role above them or pick roles below it."
-    )
-
-
-def _prepare_option_value(
-    request: Request,
-    guild_id: int,
-    option: ConfigOption,
-    value: Any,
-    locked_options: dict[str, Any],
-) -> tuple[Any, str | None]:
-    """Convert a submitted option value and run every check on it.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        option (ConfigOption): Option being saved
-        value (Any): Raw submitted value
-        locked_options (dict[str, Any]): Options locked by the deployment for this cog
-
-    Returns:
-        tuple[Any, str | None]: Converted value and the first error found, or None
-    """
-    # Locked options are hidden in the UI, but a crafted request must not
-    # be able to write them either
-    if option.key in locked_options:
-        lock = locked_options[option.key]
-        reason = lock.get("reason") if isinstance(lock, dict) else str(lock)
-        return None, f"{option.key}: {reason or 'locked by the deployment configuration'}"
-
-    try:
-        converted_value = _convert_form_value(value, option.option_type, option=option)
-    except ValueError as e:
-        return None, f"{option.key}: {e}"
-
-    # Channel permissions / role hierarchy checks need the live guild
-    guild_error = _validate_option_value(
-        request=request, guild_id=guild_id, option=option, value=converted_value
-    )
-    return converted_value, guild_error
-
-
-def _validate_option_value(
-    request: Request, guild_id: int, option: ConfigOption, value: Any
-) -> str | None:
-    """Run the guild-dependent checks on a converted option value.
-
-    Args:
-        request (Request): FastAPI request
-        guild_id (int): Guild ID
-        option (ConfigOption): Option being saved
-        value (Any): Converted value
-
-    Returns:
-        str | None: First error found, or None
-    """
-    if value and option.option_type == ConfigOptionType.CHANNEL:
-        return _validate_channel_permissions(request=request, guild_id=guild_id, channel_id=value)
-    return _validate_manageable_roles(
-        request=request, guild_id=guild_id, option=option, value=value
-    )
-
-
-def _parse_int(value: str) -> int:
-    """Parse a whole number from form input.
-
-    Args:
-        value (str): Value as string
-
-    Returns:
-        int: Parsed number
-
-    Raises:
-        ValueError: If the value is not a whole number.
-    """
-    try:
-        return int(value.strip())
-    except ValueError:
-        raise ValueError(f"'{value.strip()}' is not a valid number") from None
-
-
-def _convert_form_value(
-    value: str,
-    option_type: ConfigOptionType,
-    option: ConfigOption | None = None,
-) -> Any:
-    """Convert a form value to the correct type.
-
-    Args:
-        value (str): Value as string
-        option_type (ConfigOptionType): Option type
-        option (ConfigOption | None): Complete option (for TABLE with columns)
-
-    Returns:
-        Any: Converted value
-
-    Raises:
-        ValueError: If the value is not a string, is not a valid number for
-            numeric option types, or is malformed/oversized JSON for
-            TABLE/EMBED/EMBED_SECTIONS. A malformed submission must surface an
-            error rather than convert to None, which would silently overwrite
-            the stored configuration.
-    """
-    if not isinstance(value, str):
-        raise ValueError("value must be a string")
-
-    # For STRING, TEXTAREA and TEXT_CHOICE, preserve empty strings
-    # (allows "clearing" a value or selecting empty option)
-    preserve_empty_types = (
-        ConfigOptionType.STRING,
-        ConfigOptionType.TEXTAREA,
-        ConfigOptionType.TEXT_CHOICE,
-    )
-    if option_type in preserve_empty_types:
-        return value
-
-    if not value:
-        return None
-
-    match option_type:
-        case ConfigOptionType.INTEGER | ConfigOptionType.CHANNEL | ConfigOptionType.ROLE:
-            return _parse_int(value)
-        case ConfigOptionType.BOOLEAN:
-            return value.lower() in ("true", "1", "on", "yes")
-        case ConfigOptionType.CHANNEL_LIST | ConfigOptionType.ROLE_LIST:
-            return [_parse_int(v) for v in value.split(",") if v.strip()]
-        case ConfigOptionType.TABLE:
-            # Limit JSON size to prevent DoS
-            max_json_size = 100_000  # 100KB
-            if len(value) > max_json_size:
-                raise ValueError(f"table data is too large ({len(value)} bytes)")
-
-            try:
-                data = json.loads(value)
-            except json.JSONDecodeError as e:
-                raise ValueError(f"table data is not valid JSON: {e}") from None
-
-            # Validate that data is a list
-            if not isinstance(data, list):
-                raise ValueError("table data must be a list")
-
-            # Process rows
-            if option and option.columns:
-                valid_keys = {col["key"] for col in option.columns}
-                int_columns = {
-                    col["key"] for col in option.columns if col.get("type") in ("role", "channel")
-                }
-
-                cleaned_data = []
-                for row in data:
-                    if not isinstance(row, dict):
-                        continue
-
-                    # Filter only valid keys
-                    cleaned_row = {k: v for k, v in row.items() if k in valid_keys}
-
-                    # Convert role/channel columns to integers
-                    for col_key in int_columns:
-                        if col_key in cleaned_row and cleaned_row[col_key]:
-                            col_value = cleaned_row[col_key]
-                            # Validate type before converting
-                            if isinstance(col_value, int):
-                                pass  # Already int
-                            elif isinstance(col_value, str) and col_value.isdigit():
-                                cleaned_row[col_key] = int(col_value)
-                            else:
-                                # Invalid value, remove the key
-                                cleaned_row.pop(col_key, None)
-
-                    cleaned_data.append(cleaned_row)
-
-                return cleaned_data
-
-            return data
-        case ConfigOptionType.EMBED:
-            # Limit JSON size to prevent DoS
-            max_json_size = 100_000  # 100KB
-            if len(value) > max_json_size:
-                raise ValueError(f"embed data is too large ({len(value)} bytes)")
-
-            try:
-                data = json.loads(value)
-            except json.JSONDecodeError as e:
-                raise ValueError(f"embed data is not valid JSON: {e}") from None
-
-            # Validate that data is a dictionary
-            if not isinstance(data, dict):
-                raise ValueError("embed data must be an object")
-
-            # Validate embed structure
-            valid_embed_keys = {
-                "title",
-                "description",
-                "color",
-                "thumbnail_url",
-                "image_url",
-                "footer_text",
-                "footer_icon_url",
-                "sections",
-            }
-            embed_data: dict[str, Any] = {k: v for k, v in data.items() if k in valid_embed_keys}
-
-            # Validate URLs: must be placeholder {xxx} or start with http
-            for url_key in ["thumbnail_url", "image_url", "footer_icon_url"]:
-                url_value = embed_data.get(url_key)
-                if not url_value or not isinstance(url_value, str):
-                    continue
-                url_value = url_value.strip()
-                if not url_value:
-                    continue
-                is_placeholder = url_value.startswith("{") and url_value.endswith("}")
-                is_http_url = url_value.startswith(("http://", "https://"))
-                if is_placeholder or is_http_url:
-                    continue
-                embed_data.pop(url_key, None)
-                logger.warning(f"Invalid URL in {url_key}: must be placeholder or http URL")
-
-            # Validate that sections is a list if present
-            if "sections" in embed_data:
-                if not isinstance(embed_data["sections"], list):
-                    embed_data["sections"] = []
-
-            return embed_data
-        case ConfigOptionType.EMBED_SECTIONS:
-            # Limit JSON size to prevent DoS
-            max_json_size = 100_000  # 100KB
-            if len(value) > max_json_size:
-                raise ValueError(f"sections data is too large ({len(value)} bytes)")
-
-            try:
-                data = json.loads(value)
-            except json.JSONDecodeError as e:
-                raise ValueError(f"sections data is not valid JSON: {e}") from None
-
-            # Handle both list and dict with "sections" key
-            if isinstance(data, dict) and "sections" in data:
-                data = data["sections"]
-
-            if not isinstance(data, list):
-                raise ValueError("sections data must be a list")
-
-            return data
-        case _:
-            return value
