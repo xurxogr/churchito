@@ -6897,7 +6897,7 @@ class TestHandleAuthorizeReturnsNone:
 
         with (
             patch.object(purge_cog, "_get_config", new_callable=AsyncMock) as mock_config,
-            patch("discord_bot.purge.cog.PurgeService") as mock_service_class,
+            patch("discord_bot.purge.moderation.PurgeService") as mock_service_class,
         ):
             mock_config.return_value = {
                 ConfigKey.WAR_ADMIN_ROLES: [100],  # mock_member has role 100
@@ -6948,7 +6948,7 @@ class TestHandleCancelReturnsNone:
 
         with (
             patch.object(purge_cog, "_get_config", new_callable=AsyncMock) as mock_config,
-            patch("discord_bot.purge.cog.PurgeService") as mock_service_class,
+            patch("discord_bot.purge.moderation.PurgeService") as mock_service_class,
         ):
             mock_config.return_value = {
                 ConfigKey.WAR_ADMIN_ROLES: [100],
@@ -6999,7 +6999,7 @@ class TestUpdateStatusReturnsNone:
 
         with (
             patch.object(purge_cog, "_get_config", new_callable=AsyncMock) as mock_config,
-            patch("discord_bot.purge.cog.PurgeService") as mock_service_class,
+            patch("discord_bot.purge.moderation.PurgeService") as mock_service_class,
         ):
             mock_config.return_value = {
                 ConfigKey.WAR_ADMIN_ROLES: [100],
@@ -7049,7 +7049,7 @@ class TestUpdateStatusReturnsNone:
 
         with (
             patch.object(purge_cog, "_get_config", new_callable=AsyncMock) as mock_config,
-            patch("discord_bot.purge.cog.PurgeService") as mock_service_class,
+            patch("discord_bot.purge.moderation.PurgeService") as mock_service_class,
         ):
             mock_config.return_value = {
                 ConfigKey.WAR_ADMIN_ROLES: [100],

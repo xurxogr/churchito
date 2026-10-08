@@ -232,16 +232,38 @@ Available placeholders for mod embed templates and status messages:
 ## Purge (Cleanup) Cog
 
 **File:** `discord_bot/purge/cog.py`
-**Class:** `PurgeCog(commands.Cog)`
+**Class:** `PurgeCog(GuildCommandCog)`
 
 ### Commands
 
 ```python
-/purge war <type> [options]  # Start war purge
-/purge global <type>          # Start global purge
-/purge cancel                  # Cancel pending purge
-/purge results <purge_id>      # Show results
+/purge_war <hours>     # Start a war end purge (name from WAR_COMMAND_NAME)
+/purge_global <hours>  # Start a global purge (name from GLOBAL_COMMAND_NAME)
 ```
+
+Each command is registered per guild only when its type is fully configured
+(`get_available_purge_types`). Moderators then vote through the buttons of
+the moderation message (`purge:authorize:<public_id>` / `purge:cancel:<public_id>`)
+and members confirm through `purge:confirm:<public_id>`; the cog's
+`on_interaction` dispatches them by prefix.
+
+### Package layout
+
+The cog keeps the command registration, the lifecycle hooks, the minute loop,
+the button dispatch and the in-memory tracking dictionaries (`_active_purges`,
+`_authorized_purges`, `_cancel_pending_purges`, `_pending_deletions`). The
+flow lives in modules that receive the cog through the `PurgeCogHandlers`
+protocol in `cog_protocol.py`, so none of them imports the cog back:
+
+| Module | Contents |
+|--------|----------|
+| `guild_config.py` | Pure readers of the config: available types, required reactions, admin roles, display name, config snapshot |
+| `creation.py` | `handle_purge` (permission check + per-guild creation lock) and `create_purge` (record, log, self-authorization, moderation message) |
+| `moderation.py` | `handle_authorize` / `handle_cancel` under the per-record vote lock; CANCEL_PENDING transition and the cancellation clean-up |
+| `confirmation.py` | `handle_confirm`: toggles the member's confirmation and the reaction role (best effort) |
+| `messaging.py` | `create_mod_view`, `update_mod_message`, `send_user_message`, `authorize_purge` (status change + execution tracking + announcement) |
+| `scheduler.py` | `restore_active_purges` on boot and the loop checks: expirations, CANCEL_PENDING reverts, ready executions, message retention |
+| `execution.py`, `phases.py`, `plan.py`, `results.py` | The execution engine (below) |
 
 ### Data Models
 
