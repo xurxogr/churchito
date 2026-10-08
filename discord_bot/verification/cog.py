@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime
 from typing import Any, override
 
 import discord
@@ -12,48 +11,29 @@ from discord_bot.bot import DiscordBot
 from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
-from discord_bot.common.utils import (
-    BackgroundTasks,
-    GuildScheduler,
-    KeyedLocks,
-    TTLCache,
-    delete_message,
-    utc_timestamp,
+from discord_bot.common.utils import BackgroundTasks, GuildScheduler, KeyedLocks, TTLCache
+from discord_bot.verification import (
+    config_events,
+    dm_routing,
+    embed_rebuild,
+    health,
+    member_events,
+    screenshot_timer,
 )
 from discord_bot.verification.api_client import close_client
-from discord_bot.verification.config import (
-    COG_NAME,
-    SCREENSHOT_FALLBACK_TIMEOUT_MINUTES,
-    VERIFICATION_CONFIG_SCHEMA,
-)
-from discord_bot.verification.enums import ConfigKey, VerificationStatus, VerificationType
-from discord_bot.verification.formatters import (
-    build_mod_embed_sections,
-    create_mod_embeds,
-    create_panel_embed,
-    format_message,
-    get_verification_type_display,
-)
+from discord_bot.verification.config import COG_NAME, VERIFICATION_CONFIG_SCHEMA
+from discord_bot.verification.enums import VerificationType
+from discord_bot.verification.formatters import create_panel_embed, format_message
 from discord_bot.verification.handlers import (
-    build_initial_check_statuses,
-    get_ready_for_approval_status,
     handle_accept,
-    handle_dm_screenshots,
     handle_reject,
     handle_review,
     handle_verification_start,
     show_rejection_select,
-    update_mod_message_cancelled,
     update_mod_message_for_review,
-    update_mod_message_status,
-    update_tracker_message,
     validate_mod_action,
 )
-from discord_bot.verification.handlers.welcome_card import (
-    close_template_client,
-    post_welcome_card,
-    should_trigger_welcome_card,
-)
+from discord_bot.verification.handlers.welcome_card import close_template_client
 from discord_bot.verification.panel import (
     check_verification_message,
     create_verification_message,
@@ -61,7 +41,7 @@ from discord_bot.verification.panel import (
 )
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.steam_client import close_client as close_steam_client
-from discord_bot.verification.views import ModReviewView, VerificationPanelView
+from discord_bot.verification.views import VerificationPanelView
 
 logger = logging.getLogger(__name__)
 
@@ -134,66 +114,8 @@ class VerificationCog(commands.Cog):
             self._health_check_started = True
 
     async def _restore_pending_verifications(self) -> None:
-        """Restore screenshot timers for pending verifications.
-
-        Pending requests are not preloaded into memory: lookups fall back to
-        the database on demand (see _get_pending_verification), so guilds with
-        the screenshot timeout disabled do not accumulate entries on every boot.
-        """
-        async with self.bot.database.session() as session:
-            service = VerificationService(session=session)
-            config_service = ConfigService(session=session)
-            pending_requests = await service.get_all_pending_screenshots()
-
-            now = datetime.now(UTC)
-            timers_restored = 0
-
-            for request in pending_requests:
-                # Restore timer if configured
-                config = await config_service.get_all_config(
-                    guild_id=request.guild_id,
-                    cog_name=COG_NAME,
-                )
-                timeout_minutes = config.get(ConfigKey.SCREENSHOT_TIMEOUT_MINUTES) or 0
-
-                if timeout_minutes <= 0:
-                    # Without a deadline, abandoned requests would stay
-                    # pending in the database forever
-                    timeout_minutes = SCREENSHOT_FALLBACK_TIMEOUT_MINUTES
-
-                # Calculate remaining time
-                created_at = request.created_at
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=UTC)
-                elapsed_minutes = (now - created_at).total_seconds() / 60
-                remaining_minutes = timeout_minutes - elapsed_minutes
-
-                if remaining_minutes <= 0:
-                    # Time already passed, reject immediately
-                    self._background.spawn(
-                        self._auto_reject_by_timeout(
-                            request_id=request.id,
-                            guild_id=request.guild_id,
-                            user_id=request.user_id,
-                        ),
-                        name=f"verification-auto-reject-{request.id}",
-                    )
-                    continue
-
-                # Still time left, restore timer
-                self.start_screenshot_timer(
-                    request_id=request.id,
-                    guild_id=request.guild_id,
-                    user_id=request.user_id,
-                    timeout_minutes=int(remaining_minutes),
-                )
-                timers_restored += 1
-
-            if pending_requests:
-                logger.info(
-                    f"Restored {len(pending_requests)} pending verifications "
-                    f"({timers_restored} timers)"
-                )
+        """Restore screenshot timers for pending verifications."""
+        await screenshot_timer.restore_pending_verifications(cog=self)
 
     @override
     async def cog_unload(self) -> None:
@@ -216,6 +138,10 @@ class VerificationCog(commands.Cog):
         await close_steam_client()
         await close_template_client()
 
+    # ------------------------------------------------------------------
+    # Screenshot timers
+    # ------------------------------------------------------------------
+
     def start_screenshot_timer(
         self,
         request_id: int,
@@ -226,41 +152,29 @@ class VerificationCog(commands.Cog):
         """Start timer for screenshot timeout.
 
         Args:
-            request_id: Request ID
-            guild_id: Server ID
-            user_id: User ID
-            timeout_minutes: Minutes before auto-rejection
+            request_id (int): Request ID
+            guild_id (int): Server ID
+            user_id (int): User ID
+            timeout_minutes (int): Minutes before auto-rejection
         """
-        # Cancel existing timer if any
-        self.cancel_screenshot_timer(request_id)
-
-        # Create new timer
-        task = asyncio.create_task(
-            self._screenshot_timer_task(
-                request_id=request_id,
-                guild_id=guild_id,
-                user_id=user_id,
-                timeout_minutes=timeout_minutes,
-            )
+        screenshot_timer.start_screenshot_timer(
+            cog=self,
+            request_id=request_id,
+            guild_id=guild_id,
+            user_id=user_id,
+            timeout_minutes=timeout_minutes,
         )
-        self._screenshot_timers[request_id] = task
-        logger.info(f"Screenshot timer started for request {request_id} ({timeout_minutes} min)")
 
     def cancel_screenshot_timer(self, request_id: int) -> bool:
         """Cancel screenshot timer for a request.
 
         Args:
-            request_id: Request ID
+            request_id (int): Request ID
 
         Returns:
             bool: True if cancelled, False if it didn't exist
         """
-        task = self._screenshot_timers.pop(request_id, None)
-        if task and not task.done():
-            task.cancel()
-            logger.info(f"Screenshot timer cancelled for request {request_id}")
-            return True
-        return False
+        return screenshot_timer.cancel_screenshot_timer(cog=self, request_id=request_id)
 
     async def _screenshot_timer_task(
         self,
@@ -272,29 +186,18 @@ class VerificationCog(commands.Cog):
         """Task that auto-rejects the request after timeout.
 
         Args:
-            request_id: Request ID
-            guild_id: Server ID
-            user_id: User ID
-            timeout_minutes: Timeout minutes
+            request_id (int): Request ID
+            guild_id (int): Server ID
+            user_id (int): User ID
+            timeout_minutes (int): Timeout minutes
         """
-        guild = self.bot.get_guild(guild_id)
-        guild_name = guild.name if guild else f"Guild {guild_id}"
-        try:
-            await asyncio.sleep(timeout_minutes * 60)
-            await self._auto_reject_by_timeout(
-                request_id=request_id,
-                guild_id=guild_id,
-                user_id=user_id,
-            )
-        except asyncio.CancelledError:
-            logger.debug(f"[{guild_name}] Screenshot timer cancelled for request {request_id}")
-        except Exception as e:
-            logger.error(f"[{guild_name}] Error in screenshot timer for request {request_id}: {e}")
-        finally:
-            # Only drop our own entry: a cancelled timer must not pop
-            # the replacement timer that superseded it
-            if self._screenshot_timers.get(request_id) is asyncio.current_task():
-                del self._screenshot_timers[request_id]
+        await screenshot_timer.screenshot_timer_task(
+            cog=self,
+            request_id=request_id,
+            guild_id=guild_id,
+            user_id=user_id,
+            timeout_minutes=timeout_minutes,
+        )
 
     async def _auto_reject_by_timeout(
         self,
@@ -304,25 +207,14 @@ class VerificationCog(commands.Cog):
     ) -> None:
         """Automatically reject a request due to screenshot timeout.
 
-        Waits for the gateway first: requests that expired while the bot was
-        offline are rejected from ``cog_load``, before the guild cache exists,
-        and without the guild the moderation message and the user would never
-        be updated.
-
         Args:
-            request_id: Request ID
-            guild_id: Server ID
-            user_id: User ID
+            request_id (int): Request ID
+            guild_id (int): Server ID
+            user_id (int): User ID
         """
-        await self.bot.wait_until_ready()
-
-        # Serialized with the DM intake of the same user: both check the
-        # status before committing, so a screenshot arriving as the timer
-        # fires would otherwise be accepted and the request rejected at once
-        async with self._user_locks.acquire(user_id):
-            await self._reject_if_awaiting_screenshots(
-                request_id=request_id, guild_id=guild_id, user_id=user_id
-            )
+        await screenshot_timer.auto_reject_by_timeout(
+            cog=self, request_id=request_id, guild_id=guild_id, user_id=user_id
+        )
 
     async def _reject_if_awaiting_screenshots(
         self,
@@ -333,123 +225,17 @@ class VerificationCog(commands.Cog):
         """Reject a request by screenshot timeout if it is still waiting for them.
 
         Args:
-            request_id: Request ID
-            guild_id: Server ID
-            user_id: User ID
+            request_id (int): Request ID
+            guild_id (int): Server ID
+            user_id (int): User ID
         """
-        # Get guild for logs and message updates
-        guild = self.bot.get_guild(guild_id)
-        guild_name = guild.name if guild else f"Guild {guild_id}"
-
-        async with self.bot.database.session() as session:
-            verification_service = VerificationService(session=session)
-            config_service = ConfigService(session=session)
-
-            request = await verification_service.get_request(request_id)
-            if not request:
-                logger.warning(f"[{guild_name}] Request {request_id} not found for auto-rejection")
-                return
-
-            # Only reject if still waiting for screenshots
-            if request.status != VerificationStatus.PENDING_SCREENSHOTS:
-                logger.debug(
-                    f"[{guild_name}] Request {request_id} no longer waiting for screenshots "
-                    f"(status={request.status})"
-                )
-                return
-
-            # Get config for rejection reason
-            config = await config_service.get_all_config(
-                guild_id=guild_id,
-                cog_name=COG_NAME,
-            )
-
-            # Save previous status text before updating
-            previous_status = (
-                config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or "⏳ Awaiting screenshots"
-            )
-
-            # Reject the request
-            reason = config.get(ConfigKey.REJECT_SCREENSHOT_TIMEOUT) or "Screenshot timeout"
-            await verification_service.reject(
-                request_id=request_id,
-                reviewer_id=self.bot.user.id if self.bot.user else 0,
-                reviewer_username="Auto",
-                reason=reason,
-                guild_name=guild_name,
-            )
-            # Persist the rejection before touching Discord: the timer is
-            # already consumed, so if a message edit or DM below failed, the
-            # rollback would leave the request awaiting screenshots forever
-            await session.commit()
-
-        # The session is closed from here on: every call below is a Discord
-        # round-trip and none of them needs the database
-
-        # Clean from memory
-        if user_id in self._pending_dm_verifications:
-            del self._pending_dm_verifications[user_id]
-        if not guild:
-            return
-
-        # Update moderation message
-        rejected_status = format_message(
-            template=config.get(ConfigKey.STATUS_REJECTED),
-            moderator="Auto",
-            moderator_display_name="Auto",
-            reason=reason,
+        await screenshot_timer.reject_if_awaiting_screenshots(
+            cog=self, request_id=request_id, guild_id=guild_id, user_id=user_id
         )
-        try:
-            await update_mod_message_status(
-                guild=guild,
-                request=request,
-                config=config,
-                status=rejected_status,
-                color=discord.Color.red(),
-                previous_statuses=[previous_status],
-            )
-        except discord.HTTPException as e:
-            # Best effort: the rejection is already committed and this runs
-            # in a background timer, so a failing edit must not skip the
-            # user DM and the tracker refresh below
-            logger.warning(
-                f"[{guild.name}] Could not update the mod message for the "
-                f"screenshot-timeout rejection: {e}"
-            )
 
-        # Notify the user
-        member = guild.get_member(user_id)
-        if member:
-            verification_type = VerificationType(request.verification_type)
-            type_display = get_verification_type_display(
-                verification_type=verification_type,
-                config=config,
-            )
-            rejection_msg = format_message(
-                template=config.get(ConfigKey.REJECTION_MESSAGE),
-                username=request.username,
-                server_name=guild.name,
-                verification_type=type_display,
-                reason=reason,
-            )
-            try:
-                await member.send(rejection_msg)
-            except discord.HTTPException as e:
-                # Best effort: an undeliverable or over-limit DM must not
-                # skip the tracker refresh below
-                logger.warning(
-                    f"[{guild.name}] Could not DM the timeout rejection to {member.name}: {e}"
-                )
-
-        # Update tracker in a fresh short session (it may store the tracker message ID)
-        async with self.bot.database.session() as session:
-            await update_tracker_message(
-                guild=guild,
-                config=config,
-                verification_service=VerificationService(session=session),
-                config_service=ConfigService(session=session),
-            )
-            await session.commit()
+    # ------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------
 
     async def _is_cog_enabled(self, guild_id: int) -> bool:
         """Check if the cog is enabled for a guild (cached).
@@ -462,78 +248,14 @@ class VerificationCog(commands.Cog):
         """
         return (await self._config_cache.get(guild_id)).enabled
 
-    async def _get_welcome_card_gate(self, guild_id: int) -> list[int] | None:
-        """Get the required role IDs for the welcome card, or None if inactive.
-
-        Served from the config cache: on_member_update fires for every role
-        change of every member, so this must not open a database session
-        per event.
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            list[int] | None: Required role IDs, or None if the cog or the
-                welcome card is disabled.
-        """
-        snapshot = await self._config_cache.get(guild_id)
-        if not snapshot.enabled or not snapshot.config.get(ConfigKey.WELCOME_CARD_ENABLED):
-            return None
-        return list(snapshot.config.get(ConfigKey.WELCOME_CARD_REQUIRED_ROLES) or [])
-
-    # Configuration keys that require updating the panel
-    _PANEL_UPDATE_KEYS = frozenset(
-        {
-            ConfigKey.VERIFICATION_ENABLED,
-            ConfigKey.VERIFICATION_CHANNEL,
-            ConfigKey.MOD_NOTIFICATION_CHANNEL,
-            ConfigKey.VERIFY_BUTTON_TEXT,
-            ConfigKey.VERIFY_ALLY_BUTTON_TEXT,
-            ConfigKey.VERIFICATION_PANEL_MESSAGE,
-            ConfigKey.VERIFICATION_DISABLED_MESSAGE,
-        }
-    )
-
-    # Configuration keys that require updating moderation embeds
-    _MOD_EMBED_UPDATE_KEYS = frozenset(
-        {
-            ConfigKey.MOD_EMBED_REGULAR,
-            ConfigKey.MOD_EMBED_ALLY,
-            ConfigKey.STATUS_AWAITING_SCREENSHOTS,
-            ConfigKey.STATUS_PENDING_REVIEW,
-            ConfigKey.ACCEPT_BUTTON_TEXT,
-            ConfigKey.REJECT_BUTTON_TEXT,
-            ConfigKey.PLAYER_INFO_SECTIONS,
-            ConfigKey.HISTORY_LABEL,
-            ConfigKey.STEAM_PROFILE_REQUIRED_REGULAR,
-            ConfigKey.STEAM_PROFILE_REQUIRED_ALLY,
-        }
-    )
-
     async def on_config_changed(self, guild: discord.Guild, keys: list[str]) -> None:
         """Handle configuration changes from the web dashboard.
-
-        Only updates panel and embeds once even if multiple options change.
 
         Args:
             guild (discord.Guild): Guild where configuration changed
             keys (list[str]): List of configuration keys that changed
         """
-        self._config_cache.invalidate(guild.id)
-        self._schedule.reset(guild.id)
-        keys_set = set(keys)
-
-        # Check if any panel key changed
-        if keys_set & self._PANEL_UPDATE_KEYS:
-            changed_panel_keys = keys_set & self._PANEL_UPDATE_KEYS
-            logger.info(f"[{guild.name}] Config changed {changed_panel_keys}, updating panel")
-            await self._check_verification_message(guild=guild, recreate=True)
-
-        # Check if any mod embed key changed
-        if keys_set & self._MOD_EMBED_UPDATE_KEYS:
-            changed_embed_keys = keys_set & self._MOD_EMBED_UPDATE_KEYS
-            logger.info(f"[{guild.name}] Config changed {changed_embed_keys}, updating embeds")
-            await self._rebuild_pending_embeds_for_guild(guild)
+        await config_events.handle_config_changed(cog=self, guild=guild, keys=keys)
 
     async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
         """Handle when the cog is enabled or disabled.
@@ -542,45 +264,11 @@ class VerificationCog(commands.Cog):
             guild (discord.Guild): Guild where state changed
             enabled (bool): True if enabled, False if disabled
         """
-        self._config_cache.invalidate(guild.id)
-        self._schedule.reset(guild.id)
-        if enabled:
-            logger.info(f"[{guild.name}] Cog enabled, creating panel")
-            await self._check_verification_message(guild=guild, recreate=True)
-            return
+        await config_events.handle_cog_toggled(cog=self, guild=guild, enabled=enabled)
 
-        logger.info(f"[{guild.name}] Cog disabled, removing panel")
-
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
-            config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
-
-            panel_message_id = config.get(ConfigKey.PANEL_MESSAGE_ID)
-            panel_channel_id = config.get(ConfigKey.PANEL_CHANNEL_ID)
-
-            if not panel_message_id or not panel_channel_id:
-                return
-
-            await delete_message(
-                guild=guild,
-                channel_id=panel_channel_id,
-                message_id=panel_message_id,
-            )
-
-            await config_service.set_value(
-                guild_id=guild.id,
-                cog_name=COG_NAME,
-                key=ConfigKey.PANEL_MESSAGE_ID,
-                value=None,
-            )
-            await config_service.set_value(
-                guild_id=guild.id,
-                cog_name=COG_NAME,
-                key=ConfigKey.PANEL_CHANNEL_ID,
-                value=None,
-            )
-            await session.commit()
-        self._config_cache.invalidate(guild.id)
+    # ------------------------------------------------------------------
+    # Health check
+    # ------------------------------------------------------------------
 
     @tasks.loop(minutes=1)
     async def health_check_loop(self) -> None:
@@ -604,339 +292,11 @@ class VerificationCog(commands.Cog):
 
     async def _cleanup_stale_verifications(self) -> None:
         """Cancel verifications from users who left while the bot was offline."""
-        async with self.bot.database.session() as session:
-            service = VerificationService(session=session)
-            pending = await service.get_all_pending()
-
-            if not pending:
-                logger.debug("No pending verifications to clean")
-                return
-
-            logger.info(f"Checking {len(pending)} pending requests...")
-            config_service = ConfigService(session=session)
-            cancelled_count = 0
-            guilds_with_changes: dict[int, tuple[discord.Guild, dict[str, Any]]] = {}
-
-            for request in pending:
-                guild = self.bot.get_guild(request.guild_id)
-                if not guild:
-                    logger.warning(
-                        f"[Guild ID: {request.guild_id}] Guild not found for "
-                        f"request {request.id} (user={request.username})"
-                    )
-                    continue
-
-                member = guild.get_member(request.user_id)
-                if member:
-                    logger.debug(f"[{guild.name}] User {request.username} still in server")
-                    continue
-
-                # Get config first to determine previous status text
-                config = await config_service.get_all_config(
-                    guild_id=request.guild_id,
-                    cog_name=COG_NAME,
-                )
-
-                # Build list of all possible previous statuses
-                # Status could be "awaiting screenshots", "pending review", or "ready for approval"
-                awaiting_status = (
-                    config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or "⏳ Awaiting screenshots"
-                )
-                pending_review_status = (
-                    config.get(ConfigKey.STATUS_PENDING_REVIEW) or "⏳ Pending review"
-                )
-                ready_for_approval_status = get_ready_for_approval_status(
-                    config=config, guild=guild
-                )
-
-                # User not in server, cancel verification
-                await service.cancel(request_id=request.id, guild_name=guild.name)
-
-                # Clean from memory if it was pending
-                if request.user_id in self._pending_dm_verifications:
-                    del self._pending_dm_verifications[request.user_id]
-
-                # Update moderation message
-                try:
-                    await update_mod_message_cancelled(
-                        guild=guild,
-                        request=request,
-                        config=config,
-                        previous_statuses=[
-                            ready_for_approval_status,
-                            pending_review_status,
-                            awaiting_status,
-                        ],
-                    )
-                except Exception as e:
-                    logger.error(f"[{guild.name}] Error updating mod message: {e}")
-
-                # Mark guild for tracker update
-                guilds_with_changes[guild.id] = (guild, config)
-
-                cancelled_count += 1
-                logger.info(
-                    f"[{guild.name}] Verification {request.id} cancelled "
-                    f"(user {request.username} no longer in server)"
-                )
-
-            if cancelled_count > 0:
-                await session.commit()
-
-                # Update trackers for affected guilds
-                for guild, config in guilds_with_changes.values():
-                    try:
-                        await update_tracker_message(
-                            guild=guild,
-                            config=config,
-                            verification_service=service,
-                            config_service=config_service,
-                        )
-                    except Exception as e:
-                        logger.error(f"Error updating tracker in {guild.name}: {e}")
-                await session.commit()
-
-            logger.info(
-                f"Cleanup completed: {cancelled_count}/{len(pending)} verifications cancelled"
-            )
+        await health.cleanup_stale_verifications(cog=self)
 
     async def _initialize_trackers(self) -> None:
-        """Initialize tracker messages for guilds with pending verifications.
-
-        Runs on bot startup to ensure trackers exist for all guilds
-        that have pending verifications.
-        """
-        async with self.bot.database.session() as session:
-            service = VerificationService(session=session)
-            config_service = ConfigService(session=session)
-
-            # Get all unique guild_ids with pending verifications
-            pending = await service.get_all_pending()
-            if not pending:
-                logger.debug("No pending verifications to initialize trackers")
-                return
-
-            # Group by guild_id
-            guild_ids = {request.guild_id for request in pending}
-            logger.info(f"Initializing trackers for {len(guild_ids)} guilds...")
-
-            for guild_id in guild_ids:
-                guild = self.bot.get_guild(guild_id)
-                if not guild:
-                    continue
-
-                # Check if cog is enabled
-                if not await self._is_cog_enabled(guild_id):
-                    continue
-
-                config = await config_service.get_all_config(
-                    guild_id=guild_id,
-                    cog_name=COG_NAME,
-                )
-
-                try:
-                    await update_tracker_message(
-                        guild=guild,
-                        config=config,
-                        verification_service=service,
-                        config_service=config_service,
-                    )
-                except Exception as e:
-                    logger.error(f"Error initializing tracker in {guild.name}: {e}")
-
-            await session.commit()
-            logger.info("Tracker initialization completed")
-
-    async def _rebuild_pending_embeds_for_guild(self, guild: discord.Guild) -> None:
-        """Rebuild pending verification embeds for a specific guild.
-
-        Called when moderation embed configuration changes.
-
-        Args:
-            guild: Guild where to rebuild embeds
-        """
-        async with self.bot.database.session() as session:
-            service = VerificationService(session=session)
-            pending = await service.get_pending_with_mod_messages()
-
-            # Filter only this guild's requests
-            guild_requests = [r for r in pending if r.guild_id == guild.id]
-            logger.debug(
-                f"[{guild.name}] Verifications with mod embed: "
-                f"{len(guild_requests)} of {len(pending)} total"
-            )
-            if not guild_requests:
-                return
-
-            config_service = ConfigService(session=session)
-            config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
-
-            mod_channel_id = config.get(ConfigKey.MOD_NOTIFICATION_CHANNEL)
-            if not mod_channel_id:
-                return
-
-            mod_channel = guild.get_channel(mod_channel_id)
-            if not mod_channel or not isinstance(mod_channel, discord.TextChannel):
-                return
-
-            rebuilt_count = 0
-            for i, request in enumerate(guild_requests):
-                # Add delay between edits to avoid rate limiting (5 edits/5s per channel)
-                if i > 0:
-                    await asyncio.sleep(1.2)
-
-                try:
-                    rebuilt = await self._rebuild_single_embed(
-                        guild=guild,
-                        channel=mod_channel,
-                        request=request,
-                        config=config,
-                    )
-                    if rebuilt:
-                        rebuilt_count += 1
-                except Exception as e:
-                    logger.error(
-                        f"[{guild.name}] Error rebuilding embed for request {request.id}: {e}"
-                    )
-
-            logger.debug(
-                f"[{guild.name}] Rebuild completed: {rebuilt_count}/{len(guild_requests)} embeds"
-            )
-
-    async def _rebuild_single_embed(
-        self,
-        guild: discord.Guild,
-        channel: discord.TextChannel,
-        request: Any,
-        config: dict[str, Any],
-    ) -> bool:
-        """Rebuild a single pending verification embed.
-
-        Regenerates the template with current configuration while preserving
-        any extra content (like OCR results) that appears after the status line.
-
-        Args:
-            guild: Guild where the message is
-            channel: Moderation channel
-            request: Verification request
-            config: Cog configuration
-
-        Returns:
-            bool: True if rebuilt successfully
-        """
-        if not request.mod_message_id:
-            return False
-
-        try:
-            mod_message = await channel.fetch_message(request.mod_message_id)
-        except discord.NotFound:
-            logger.warning(f"[{guild.name}] Mod message not found: {request.mod_message_id}")
-            return False
-
-        # Extract extra content (after the status line) from current embed
-        extra_content = ""
-        if mod_message.embeds:
-            current_content = mod_message.embeds[0].description or ""
-
-            # Find configured status lines (only pending statuses). The ready-for-approval
-            # status must be formatted: the embed contains it with {roles} substituted,
-            # so the raw template would never match
-            status_texts = [
-                config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or "",
-                config.get(ConfigKey.STATUS_PENDING_REVIEW) or "",
-                get_ready_for_approval_status(config=config, guild=guild),
-            ]
-            status_texts = [s for s in status_texts if s]  # Filter empty
-
-            # Find the last position of any status text
-            last_status_end = -1
-            for status_text in status_texts:
-                if status_text in current_content:
-                    pos = current_content.rfind(status_text)
-                    end_pos = pos + len(status_text)
-                    if end_pos > last_status_end:
-                        last_status_end = end_pos
-
-            # If there's content after status, preserve it
-            if last_status_end > 0 and last_status_end < len(current_content):
-                extra_content = current_content[last_status_end:].strip()
-
-        # Regenerate template with current configuration
-        verification_type = VerificationType(request.verification_type)
-        type_display = get_verification_type_display(
-            verification_type=verification_type, config=config
-        )
-
-        # Determine status based on request status
-        if request.status == VerificationStatus.PENDING_SCREENSHOTS:
-            status_text = config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or ""
-        else:
-            status_text = config.get(ConfigKey.STATUS_PENDING_REVIEW) or ""
-
-        # Get user mention
-        member = guild.get_member(request.user_id)
-        user_mention = member.mention if member else f"<@{request.user_id}>"
-
-        # Build additional sections (player info + history)
-        async with self.bot.database.session() as session:
-            verification_service = VerificationService(session=session)
-            history = await verification_service.get_user_history(
-                guild_id=request.guild_id,
-                user_id=request.user_id,
-            )
-        past_requests = [r for r in history if r.id != request.id]
-        additional_sections, sections_context = build_mod_embed_sections(
-            config=config,
-            player_info=request.player_info,
-            past_requests=past_requests,
-        )
-
-        # Create new embeds with current configuration
-        created_at_str = request.created_at.strftime("%Y-%m-%d %H:%M")
-        created_at_relative = f"<t:{utc_timestamp(request.created_at)}:R>"
-        user_display_name = member.display_name if member else request.username
-        main_embeds = create_mod_embeds(
-            verification_type=verification_type,
-            config=config,
-            username=request.username,
-            user_mention=user_mention,
-            user_display_name=user_display_name,
-            user_id=request.user_id,
-            status=status_text,
-            created_at=created_at_str,
-            created_at_relative=created_at_relative,
-            guild=guild,
-            member=member,
-            additional_content=extra_content,
-            additional_sections=additional_sections,
-            sections_context=sections_context,
-            api_status="",
-            steam_profile_url=request.steam_profile_url or "",
-            **build_initial_check_statuses(),
-        )
-
-        # Keep screenshot embeds (identified by having an image)
-        # Screenshot embeds have set_image with screenshot URLs
-        screenshot_embeds = [e for e in mod_message.embeds if e.image and e.image.url]
-        all_embeds = [*main_embeds, *screenshot_embeds]
-
-        # Only add buttons if pending review (already has screenshots)
-        view: ModReviewView | None = None
-        if request.status == VerificationStatus.PENDING_REVIEW:
-            accept_label = format_message(
-                template=config.get(ConfigKey.ACCEPT_BUTTON_TEXT) or "Accept",
-                verification_type=type_display,
-            )
-            reject_label = config.get(ConfigKey.REJECT_BUTTON_TEXT) or "Reject"
-            view = ModReviewView(
-                public_id=request.public_id,
-                accept_label=accept_label,
-                reject_label=reject_label,
-            )
-
-        await mod_message.edit(embeds=all_embeds, view=view)
-        logger.debug(f"[{guild.name}] Embed rebuilt for request {request.id}")
-        return True
+        """Initialize tracker messages for guilds with pending verifications."""
+        await health.initialize_trackers(cog=self)
 
     async def _run_health_check(self, force_all: bool = False) -> None:
         """Run panel health check on guilds that are ready.
@@ -944,24 +304,7 @@ class VerificationCog(commands.Cog):
         Args:
             force_all (bool): If True, executes for all guilds ignoring intervals
         """
-        now = datetime.now(UTC)
-
-        for guild in self.bot.guilds:
-            try:
-                if not force_all and not self._schedule.is_due(guild_id=guild.id, now=now):
-                    continue
-
-                # Interval 0 means the health check is disabled for this guild
-                interval = await self._get_health_check_interval(guild.id)
-                if interval == 0:
-                    self._schedule.defer(guild_id=guild.id, now=now)
-                    continue
-
-                await self._check_verification_message(guild=guild)
-                self._schedule.mark_run(guild_id=guild.id, now=now, interval_minutes=interval)
-
-            except Exception as e:
-                logger.error(f"[{guild.name}] Error in health check: {e}")
+        await health.run_health_check(cog=self, force_all=force_all)
 
     async def _get_health_check_interval(self, guild_id: int) -> int:
         """Get the configured health check interval for a guild.
@@ -972,18 +315,41 @@ class VerificationCog(commands.Cog):
         Returns:
             int: Interval in minutes (0 if disabled, 30 by default)
         """
-        async with self.bot.database.session() as session:
-            config_service = ConfigService(session=session)
+        return await health.get_health_check_interval(cog=self, guild_id=guild_id)
 
-            if not await config_service.is_cog_enabled(guild_id=guild_id, cog_name=COG_NAME):
-                return 0
+    async def _rebuild_pending_embeds_for_guild(self, guild: discord.Guild) -> None:
+        """Rebuild pending verification embeds for a specific guild.
 
-            interval = await config_service.get_value(
-                guild_id=guild_id,
-                cog_name=COG_NAME,
-                key=ConfigKey.HEALTH_CHECK_INTERVAL,
-            )
-            return interval if interval is not None else 30
+        Args:
+            guild (discord.Guild): Guild where to rebuild embeds
+        """
+        await embed_rebuild.rebuild_pending_embeds_for_guild(cog=self, guild=guild)
+
+    async def _rebuild_single_embed(
+        self,
+        guild: discord.Guild,
+        channel: discord.TextChannel,
+        request: Any,
+        config: dict[str, Any],
+    ) -> bool:
+        """Rebuild a single pending verification embed.
+
+        Args:
+            guild (discord.Guild): Guild where the message is
+            channel (discord.TextChannel): Moderation channel
+            request (VerificationRequest): Verification request
+            config (dict[str, Any]): Cog configuration
+
+        Returns:
+            bool: True if rebuilt successfully
+        """
+        return await embed_rebuild.rebuild_single_embed(
+            cog=self, guild=guild, channel=channel, request=request, config=config
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers used by the handlers and the panel
+    # ------------------------------------------------------------------
 
     async def _get_all_config(
         self,
@@ -1124,6 +490,10 @@ class VerificationCog(commands.Cog):
             session=session,
         )
 
+    # ------------------------------------------------------------------
+    # User flow: start, DM intake and moderator decisions
+    # ------------------------------------------------------------------
+
     async def handle_verification_start(
         self, interaction: discord.Interaction, verification_type: VerificationType
     ) -> None:
@@ -1162,28 +532,10 @@ class VerificationCog(commands.Cog):
         Args:
             message (discord.Message): Received DM
         """
-        # Find pending verification in memory or database
-        verification_info = await self._get_pending_verification(message.author.id)
-
-        if verification_info is None:
-            await self._respond_no_pending_verification(message)
-            return
-
-        guild_id, request_id = verification_info
-
-        # Check if cog is enabled
-        if not await self._is_cog_enabled(guild_id):
-            return
-
-        await handle_dm_screenshots(
-            cog=self, message=message, guild_id=guild_id, request_id=request_id
-        )
+        await dm_routing.handle_dm(cog=self, message=message)
 
     async def _get_pending_verification(self, user_id: int) -> tuple[int, int] | None:
-        """Get pending verification for a user.
-
-        Searches first in memory, then in database.
-        If found in DB, restores state in memory.
+        """Get pending verification for a user (memory first, then database).
 
         Args:
             user_id (int): User ID
@@ -1191,65 +543,15 @@ class VerificationCog(commands.Cog):
         Returns:
             tuple[int, int] | None: (guild_id, request_id) or None if no pending
         """
-        # First search in memory (faster)
-        if user_id in self._pending_dm_verifications:
-            return self._pending_dm_verifications[user_id]
-
-        # Recently confirmed there is nothing pending: skip the database
-        if self._no_pending_dm_cache.get(user_id):
-            return None
-
-        # Search in database (in case bot restarted)
-        async with self.bot.database.session() as session:
-            service = VerificationService(session=session)
-            pending = await service.get_any_pending_by_user(user_id)
-
-            if pending:
-                # Restore in memory for future queries
-                self._pending_dm_verifications[user_id] = (pending.guild_id, pending.id)
-                return (pending.guild_id, pending.id)
-
-        return None
+        return await dm_routing.get_pending_verification(cog=self, user_id=user_id)
 
     async def _respond_no_pending_verification(self, message: discord.Message) -> None:
         """Respond when user sends a DM without active verification.
 
-        Answered at most once per user per _NO_PENDING_DM_TTL_SECONDS: further
-        DMs in that window are ignored without touching the database or Discord.
-
         Args:
             message (discord.Message): Received message
         """
-        user_id = message.author.id
-        if self._no_pending_dm_cache.get(user_id):
-            return
-        self._no_pending_dm_cache.set(key=user_id, value=True)
-
-        # Find a common server to get configuration
-        guild_id = None
-        for guild in self.bot.guilds:
-            if guild.get_member(message.author.id):
-                # Check if cog is enabled in this server
-                if await self._is_cog_enabled(guild.id):
-                    guild_id = guild.id
-                    break
-
-        # Get configured message or use default
-        default_message = (
-            "You don't have any verification in progress. "
-            "If you want to verify, use the verification panel in the server."
-        )
-
-        if guild_id:
-            config = await self._get_all_config(guild_id)
-            response = config.get(ConfigKey.NO_PENDING_VERIFICATION_MESSAGE) or default_message
-        else:
-            response = default_message
-
-        try:
-            await message.reply(response)
-        except discord.Forbidden:
-            pass  # Could not reply
+        await dm_routing.respond_no_pending_verification(cog=self, message=message)
 
     async def handle_accept(self, interaction: discord.Interaction, public_id: str) -> None:
         """Handle verification approval.
@@ -1290,6 +592,10 @@ class VerificationCog(commands.Cog):
         """
         await handle_review(cog=self, interaction=interaction, public_id=public_id)
 
+    # ------------------------------------------------------------------
+    # Gateway listeners
+    # ------------------------------------------------------------------
+
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
         """Cancel pending verifications when a user leaves.
@@ -1297,62 +603,7 @@ class VerificationCog(commands.Cog):
         Args:
             member (discord.Member): Member who left
         """
-        if member.id in self._pending_dm_verifications:
-            del self._pending_dm_verifications[member.id]
-
-        async with self.bot.database.session() as session:
-            verification_service = VerificationService(session=session)
-            pending = await verification_service.get_pending_by_user(
-                guild_id=member.guild.id, user_id=member.id
-            )
-            if pending:
-                # Get config first to determine previous status text
-                config_service = ConfigService(session=session)
-                config = await config_service.get_all_config(
-                    guild_id=member.guild.id, cog_name=COG_NAME
-                )
-
-                # Build list of all possible previous statuses
-                awaiting_status = (
-                    config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or "⏳ Awaiting screenshots"
-                )
-                pending_review_status = (
-                    config.get(ConfigKey.STATUS_PENDING_REVIEW) or "⏳ Pending review"
-                )
-                ready_for_approval_status = get_ready_for_approval_status(
-                    config=config, guild=member.guild
-                )
-
-                await verification_service.cancel(
-                    request_id=pending.id, guild_name=member.guild.name
-                )
-                await session.commit()
-
-                # Update moderation message
-                await update_mod_message_cancelled(
-                    guild=member.guild,
-                    request=pending,
-                    config=config,
-                    previous_statuses=[
-                        ready_for_approval_status,
-                        pending_review_status,
-                        awaiting_status,
-                    ],
-                )
-
-                # Update tracker message
-                await update_tracker_message(
-                    guild=member.guild,
-                    config=config,
-                    verification_service=verification_service,
-                    config_service=config_service,
-                )
-                await session.commit()
-
-                logger.info(
-                    f"[{member.guild.name}] Verification cancelled: "
-                    f"user={member.name} (left the server)"
-                )
+        await member_events.cancel_verification_on_leave(cog=self, member=member)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -1362,27 +613,7 @@ class VerificationCog(commands.Cog):
             before (discord.Member): Member state before the update
             after (discord.Member): Member state after the update
         """
-        before_role_ids = {role.id for role in before.roles}
-        after_role_ids = {role.id for role in after.roles}
-        if before_role_ids == after_role_ids:
-            return
-
-        try:
-            required_role_ids = await self._get_welcome_card_gate(after.guild.id)
-            if required_role_ids is None:
-                return
-
-            if not should_trigger_welcome_card(
-                before_role_ids=before_role_ids,
-                after_role_ids=after_role_ids,
-                required_role_ids=required_role_ids,
-            ):
-                return
-
-            config = await self._get_all_config(after.guild.id)
-            await post_welcome_card(guild=after.guild, config=config, member=after)
-        except Exception as e:
-            logger.exception(f"[{after.guild.name}] Error in on_member_update: {e}")
+        await member_events.post_welcome_card_on_roles_change(cog=self, before=before, after=after)
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:

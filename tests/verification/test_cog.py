@@ -1028,7 +1028,9 @@ class TestOnMemberRemove:
         member.guild.get_channel = MagicMock(return_value=mock_channel)
 
         # Mock the update_mod_message_cancelled function
-        with patch("discord_bot.verification.cog.update_mod_message_cancelled") as mock_update:
+        with patch(
+            "discord_bot.verification.member_events.update_mod_message_cancelled"
+        ) as mock_update:
             mock_update.return_value = None
             await verification_cog.on_member_remove(member)
 
@@ -1244,7 +1246,7 @@ class TestCleanupStaleVerifications:
 
         # Mock update_mod_message_cancelled to fail
         with patch(
-            "discord_bot.verification.cog.update_mod_message_cancelled",
+            "discord_bot.verification.member_events.update_mod_message_cancelled",
             side_effect=Exception("Discord API error"),
         ):
             # Should not throw exception
@@ -5898,7 +5900,7 @@ class TestCheckVerificationMessageRecreate:
         mock_guild.id = 123
 
         with patch(
-            "discord_bot.verification.cog.delete_message", new_callable=AsyncMock
+            "discord_bot.verification.config_events.delete_message", new_callable=AsyncMock
         ) as mock_delete:
             await verification_cog._check_verification_message(guild=mock_guild, recreate=True)
 
@@ -5921,7 +5923,7 @@ class TestCheckVerificationMessageRecreate:
             await session.commit()
 
         with patch(
-            "discord_bot.verification.cog.delete_message", new_callable=AsyncMock
+            "discord_bot.verification.config_events.delete_message", new_callable=AsyncMock
         ) as mock_delete:
             await verification_cog._check_verification_message(guild=mock_guild, recreate=True)
 
@@ -6484,7 +6486,7 @@ class TestOnCogToggled:
             await session.commit()
 
         with patch(
-            "discord_bot.verification.cog.delete_message", new_callable=AsyncMock
+            "discord_bot.verification.config_events.delete_message", new_callable=AsyncMock
         ) as mock_delete:
             mock_delete.return_value = True
             await verification_cog.on_cog_toggled(guild, enabled=False)
@@ -10144,7 +10146,9 @@ class TestRebuildSingleEmbed:
 
         with (
             patch.object(verification_cog.bot.database, "session", return_value=mock_session),
-            patch("discord_bot.verification.cog.VerificationService") as mock_service_class,
+            patch(
+                "discord_bot.verification.embed_rebuild.VerificationService"
+            ) as mock_service_class,
         ):
             mock_service = MagicMock()
             mock_service.get_user_history = AsyncMock(return_value=[])
@@ -10222,7 +10226,9 @@ class TestRebuildSingleEmbed:
 
         with (
             patch.object(verification_cog.bot.database, "session", return_value=mock_session),
-            patch("discord_bot.verification.cog.VerificationService") as mock_service_class,
+            patch(
+                "discord_bot.verification.embed_rebuild.VerificationService"
+            ) as mock_service_class,
         ):
             mock_service = MagicMock()
             mock_service.get_user_history = AsyncMock(return_value=[])
@@ -10294,7 +10300,9 @@ class TestRebuildSingleEmbed:
 
         with (
             patch.object(verification_cog.bot.database, "session", return_value=mock_session),
-            patch("discord_bot.verification.cog.VerificationService") as mock_service_class,
+            patch(
+                "discord_bot.verification.embed_rebuild.VerificationService"
+            ) as mock_service_class,
         ):
             mock_service = MagicMock()
             mock_service.get_user_history = AsyncMock(return_value=[])
@@ -10385,7 +10393,9 @@ class TestRebuildSingleEmbed:
 
         with (
             patch.object(verification_cog.bot.database, "session", return_value=mock_session),
-            patch("discord_bot.verification.cog.VerificationService") as mock_service_class,
+            patch(
+                "discord_bot.verification.embed_rebuild.VerificationService"
+            ) as mock_service_class,
         ):
             mock_service = MagicMock()
             mock_service.get_user_history = AsyncMock(return_value=[])
@@ -10448,7 +10458,9 @@ class TestRebuildSingleEmbed:
 
         with (
             patch.object(verification_cog.bot.database, "session", return_value=mock_session),
-            patch("discord_bot.verification.cog.VerificationService") as mock_service_class,
+            patch(
+                "discord_bot.verification.embed_rebuild.VerificationService"
+            ) as mock_service_class,
         ):
             mock_service = MagicMock()
             mock_service.get_user_history = AsyncMock(return_value=[])
@@ -10928,11 +10940,11 @@ class TestAutoRejectByTimeout:
             ) as mock_config,
             patch.object(VerificationService, "get_request", slow_get_request),
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new_callable=AsyncMock,
             ) as mock_update_status,
             patch(
-                "discord_bot.verification.cog.update_tracker_message",
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
                 new_callable=AsyncMock,
             ),
         ):
@@ -11136,11 +11148,11 @@ class TestAutoRejectByTimeout:
         with (
             patch.object(verification_cog, "bot") as mock_bot,
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new_callable=AsyncMock,
             ) as mock_update_status,
             patch(
-                "discord_bot.verification.cog.update_tracker_message",
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
                 new_callable=AsyncMock,
             ),
         ):
@@ -11186,11 +11198,11 @@ class TestAutoRejectByTimeout:
         with (
             patch.object(verification_cog, "bot") as mock_bot,
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new_callable=AsyncMock,
             ),
             patch(
-                "discord_bot.verification.cog.update_tracker_message",
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
                 new_callable=AsyncMock,
             ),
         ):
@@ -11236,11 +11248,11 @@ class TestAutoRejectByTimeout:
         with (
             patch.object(verification_cog, "bot") as mock_bot,
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new_callable=AsyncMock,
             ),
             patch(
-                "discord_bot.verification.cog.update_tracker_message",
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
                 new_callable=AsyncMock,
             ),
         ):
@@ -11282,12 +11294,12 @@ class TestAutoRejectByTimeout:
         with (
             patch.object(verification_cog, "bot") as mock_bot,
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new_callable=AsyncMock,
                 side_effect=discord.HTTPException(MagicMock(), "edit failed"),
             ),
             patch(
-                "discord_bot.verification.cog.update_tracker_message",
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
                 new_callable=AsyncMock,
             ),
         ):
@@ -11964,11 +11976,12 @@ class TestScreenshotTimeoutNotificationChain:
 
         with (
             patch(
-                "discord_bot.verification.cog.update_mod_message_status",
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
                 new=AsyncMock(side_effect=discord.HTTPException(MagicMock(), "edit failed")),
             ),
             patch(
-                "discord_bot.verification.cog.update_tracker_message", new_callable=AsyncMock
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
+                new_callable=AsyncMock,
             ) as mock_tracker,
         ):
             await verification_cog._reject_if_awaiting_screenshots(
@@ -11998,9 +12011,13 @@ class TestScreenshotTimeoutNotificationChain:
         verification_cog.bot.user.id = 999
 
         with (
-            patch("discord_bot.verification.cog.update_mod_message_status", new_callable=AsyncMock),
             patch(
-                "discord_bot.verification.cog.update_tracker_message", new_callable=AsyncMock
+                "discord_bot.verification.screenshot_timer.update_mod_message_status",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "discord_bot.verification.screenshot_timer.update_tracker_message",
+                new_callable=AsyncMock,
             ) as mock_tracker,
         ):
             await verification_cog._reject_if_awaiting_screenshots(

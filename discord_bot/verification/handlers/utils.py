@@ -139,3 +139,25 @@ async def get_embed_additional_sections(
         player_info=player_info,
         past_requests=past_requests,
     )
+
+
+def get_pending_status_texts(*, config: dict[str, Any], guild: discord.Guild) -> list[str]:
+    """Get every status line a pending request may currently show.
+
+    Used when a request is cancelled from an unknown state: the mod message
+    replaces whichever of these lines it contains.
+
+    Args:
+        config (dict[str, Any]): Cog configuration.
+        guild (discord.Guild): Guild to resolve moderator roles from.
+
+    Returns:
+        list[str]: Ready-for-approval, pending-review and awaiting-screenshots texts.
+    """
+    awaiting_status = config.get(ConfigKey.STATUS_AWAITING_SCREENSHOTS) or "⏳ Awaiting screenshots"
+    pending_review_status = config.get(ConfigKey.STATUS_PENDING_REVIEW) or "⏳ Pending review"
+    return [
+        get_ready_for_approval_status(config=config, guild=guild),
+        pending_review_status,
+        awaiting_status,
+    ]

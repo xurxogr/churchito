@@ -33,6 +33,23 @@ Each cog is a `commands.Cog` subclass that:
 **File:** `discord_bot/verification/cog.py`
 **Class:** `VerificationCog(commands.Cog)`
 
+### Package layout
+
+The cog keeps the state, the lifecycle hooks, the listeners and thin wrappers;
+the logic lives in modules that receive the cog through the
+`VerificationCogHandlers` protocol (`cog_protocol.py`):
+
+| Module | Responsibility |
+|--------|----------------|
+| `screenshot_timer.py` | Restore timers on boot, start/cancel timers, auto-reject on timeout |
+| `health.py` | Stale verification cleanup, tracker initialization, periodic panel health check |
+| `embed_rebuild.py` | Rebuild pending moderation embeds after a template change |
+| `dm_routing.py` | Route DMs to the pending request of their author, no-pending reply |
+| `member_events.py` | Cancel on member leave, welcome card on role completion |
+| `config_events.py` | Dashboard config changes and cog toggles (panel create/remove) |
+| `panel.py` | Verification panel check and creation |
+| `handlers/` | Start, DM intake, moderator decisions, mod messages, welcome card |
+
 ### Events & Handlers
 
 | Event | Handler | Purpose |
