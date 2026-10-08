@@ -4090,12 +4090,11 @@ class TestCreateVerificationMessage:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -4133,12 +4132,11 @@ class TestCreateVerificationMessage:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -4196,12 +4194,11 @@ class TestCreateVerificationMessage:
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
             # Should not fail
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
     async def test_create_verification_message_with_embed_and_view(
@@ -4257,12 +4254,11 @@ class TestCreateVerificationMessage:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -4303,12 +4299,11 @@ class TestCreateVerificationMessage:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -6054,12 +6049,11 @@ class TestCreateVerificationMessagePermissions:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -6092,12 +6086,11 @@ class TestCreateVerificationMessagePermissions:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()
@@ -6141,12 +6134,11 @@ class TestCreateVerificationMessagePermissions:
             )
 
             config = await config_service.get_all_config(guild_id=123, cog_name="verification")
+            await session.commit()
             await verification_cog._create_verification_message(
                 guild=mock_guild,
                 channel=mock_channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
 
             mock_channel.send.assert_called_once()

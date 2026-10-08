@@ -59,7 +59,5 @@ class VerificationCogHandlers(Protocol):
         guild: discord.Guild,
         channel: discord.TextChannel,
         config: dict[str, Any],
-        config_service: ConfigService,
-        session: Any,
     ) -> None:
         """Create the verification panel in a channel."""

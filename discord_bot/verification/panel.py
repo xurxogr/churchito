@@ -69,130 +69,145 @@ async def check_verification_message(
         recreate (bool): If True, deletes existing panel and recreates it
             (used when panel configuration changes).
     """
-    async with cog.bot.database.session() as session:
-        config_service = ConfigService(session=session)
+    # Served from the per-guild cache: this runs on every health check tick and
+    # the Discord calls below must not hold a database connection
+    snapshot = await cog._config_cache.get(guild.id)
+    if not snapshot.enabled:
+        return
+    config = snapshot.config
 
-        # Check if cog is enabled
-        if not await config_service.is_cog_enabled(guild_id=guild.id, cog_name=COG_NAME):
-            return
+    # Get configured channel
+    channel_id = config.get(ConfigKey.VERIFICATION_CHANNEL)
+    if not channel_id:
+        return  # No channel configured
 
-        # Get all configuration at once
-        config = await config_service.get_all_config(guild_id=guild.id, cog_name=COG_NAME)
+    channel = guild.get_channel(channel_id)
+    if not channel or not isinstance(channel, discord.TextChannel):
+        logger.warning(f"[{guild.name}] Verification channel (ID: {channel_id}) not found")
+        return
 
-        # Get configured channel
-        channel_id = config.get(ConfigKey.VERIFICATION_CHANNEL)
-        if not channel_id:
-            return  # No channel configured
+    # Get current panel
+    panel_message_id = config.get(ConfigKey.PANEL_MESSAGE_ID)
+    panel_channel_id = config.get(ConfigKey.PANEL_CHANNEL_ID)
 
-        channel = guild.get_channel(channel_id)
-        if not channel or not isinstance(channel, discord.TextChannel):
-            logger.warning(f"[{guild.name}] Verification channel (ID: {channel_id}) not found")
-            return
-
-        # Get current panel
-        panel_message_id = config.get(ConfigKey.PANEL_MESSAGE_ID)
-        panel_channel_id = config.get(ConfigKey.PANEL_CHANNEL_ID)
-
-        # If recreate=True, delete old panel and create new
-        if recreate:
-            if panel_message_id and panel_channel_id:
-                await delete_message(
-                    guild=guild,
-                    channel_id=panel_channel_id,
-                    message_id=panel_message_id,
-                )
-            await cog._create_verification_message(
-                guild=guild,
-                channel=channel,
-                config=config,
-                config_service=config_service,
-                session=session,
-            )
-            return
-
-        # Case 1: No panel, create a new one
-        if not panel_message_id:
-            logger.info(f"[{guild.name}] Creating verification panel in #{channel.name}")
-            await cog._create_verification_message(
-                guild=guild,
-                channel=channel,
-                config=config,
-                config_service=config_service,
-                session=session,
-            )
-            return
-
-        # Case 2: Channel changed, delete old panel and create new
-        if panel_channel_id and panel_channel_id != channel_id:
-            old_channel = guild.get_channel(panel_channel_id)
-            old_channel_name = f"#{old_channel.name}" if old_channel else f"ID:{panel_channel_id}"
-            logger.info(f"[{guild.name}] Moving panel from {old_channel_name} to #{channel.name}")
+    # If recreate=True, delete old panel and create new
+    if recreate:
+        if panel_message_id and panel_channel_id:
             await delete_message(
                 guild=guild,
                 channel_id=panel_channel_id,
+                message_id=panel_message_id,
+            )
+        await cog._create_verification_message(
+            guild=guild,
+            channel=channel,
+            config=config,
+        )
+        return
+
+    # Case 1: No panel, create a new one
+    if not panel_message_id:
+        logger.info(f"[{guild.name}] Creating verification panel in #{channel.name}")
+        await cog._create_verification_message(
+            guild=guild,
+            channel=channel,
+            config=config,
+        )
+        return
+
+    # Case 2: Channel changed, delete old panel and create new
+    if panel_channel_id and panel_channel_id != channel_id:
+        old_channel = guild.get_channel(panel_channel_id)
+        old_channel_name = f"#{old_channel.name}" if old_channel else f"ID:{panel_channel_id}"
+        logger.info(f"[{guild.name}] Moving panel from {old_channel_name} to #{channel.name}")
+        await delete_message(
+            guild=guild,
+            channel_id=panel_channel_id,
+            message_id=panel_message_id,
+        )
+        await cog._create_verification_message(
+            guild=guild,
+            channel=channel,
+            config=config,
+        )
+        return
+
+    # Case 3: Verify that the panel exists and has buttons (if applicable)
+    try:
+        message = await channel.fetch_message(panel_message_id)
+
+        # Check if verification is enabled and mod channel accessible
+        verification_enabled = config.get(ConfigKey.VERIFICATION_ENABLED)
+        mod_channel = get_mod_channel(guild=guild, config=config, bot_user=cog.bot.user)
+        is_configured = verification_enabled is not False and mod_channel is not None
+
+        # Only check for buttons if verification is enabled (buttons expected)
+        if is_configured and not message.components:
+            logger.info(f"[{guild.name}] Panel without buttons, restoring...")
+            await delete_message(
+                guild=guild,
+                channel_id=channel.id,
                 message_id=panel_message_id,
             )
             await cog._create_verification_message(
                 guild=guild,
                 channel=channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
-            return
-
-        # Case 3: Verify that the panel exists and has buttons (if applicable)
-        try:
-            message = await channel.fetch_message(panel_message_id)
-
-            # Check if verification is enabled and mod channel accessible
-            verification_enabled = config.get(ConfigKey.VERIFICATION_ENABLED)
-            mod_channel = get_mod_channel(guild=guild, config=config, bot_user=cog.bot.user)
-            is_configured = verification_enabled is not False and mod_channel is not None
-
-            # Only check for buttons if verification is enabled (buttons expected)
-            if is_configured and not message.components:
-                logger.info(f"[{guild.name}] Panel without buttons, restoring...")
-                await delete_message(
-                    guild=guild,
-                    channel_id=channel.id,
-                    message_id=panel_message_id,
-                )
-                await cog._create_verification_message(
-                    guild=guild,
-                    channel=channel,
-                    config=config,
-                    config_service=config_service,
-                    session=session,
-                )
-            # If verification is disabled but panel has buttons, update it
-            elif not is_configured and message.components:
-                logger.info(
-                    f"[{guild.name}] Verification disabled but panel has buttons, updating..."
-                )
-                await delete_message(
-                    guild=guild,
-                    channel_id=channel.id,
-                    message_id=panel_message_id,
-                )
-                await cog._create_verification_message(
-                    guild=guild,
-                    channel=channel,
-                    config=config,
-                    config_service=config_service,
-                    session=session,
-                )
-        except discord.NotFound:
-            logger.info(f"[{guild.name}] Panel not found, restoring...")
+        # If verification is disabled but panel has buttons, update it
+        elif not is_configured and message.components:
+            logger.info(f"[{guild.name}] Verification disabled but panel has buttons, updating...")
+            await delete_message(
+                guild=guild,
+                channel_id=channel.id,
+                message_id=panel_message_id,
+            )
             await cog._create_verification_message(
                 guild=guild,
                 channel=channel,
                 config=config,
-                config_service=config_service,
-                session=session,
             )
-        except discord.Forbidden:
-            logger.warning(f"[{guild.name}] No permission to verify panel")
+    except discord.NotFound:
+        logger.info(f"[{guild.name}] Panel not found, restoring...")
+        await cog._create_verification_message(
+            guild=guild,
+            channel=channel,
+            config=config,
+        )
+    except discord.Forbidden:
+        logger.warning(f"[{guild.name}] No permission to verify panel")
+
+
+async def _store_panel_location(
+    cog: VerificationCogHandlers,
+    guild: discord.Guild,
+    message_id: int,
+    channel_id: int,
+) -> None:
+    """Persist where the panel lives, in a short session opened after the send.
+
+    Args:
+        cog (VerificationCogHandlers): Cog instance.
+        guild (discord.Guild): Panel guild.
+        message_id (int): ID of the posted panel message.
+        channel_id (int): Channel holding the panel.
+    """
+    async with cog.bot.database.session() as session:
+        config_service = ConfigService(session=session)
+        await config_service.set_value(
+            guild_id=guild.id,
+            cog_name=COG_NAME,
+            key=ConfigKey.PANEL_MESSAGE_ID,
+            value=message_id,
+        )
+        await config_service.set_value(
+            guild_id=guild.id,
+            cog_name=COG_NAME,
+            key=ConfigKey.PANEL_CHANNEL_ID,
+            value=channel_id,
+        )
+        await session.commit()
+    cog._config_cache.invalidate(guild.id)
 
 
 async def create_verification_message(
@@ -200,18 +215,14 @@ async def create_verification_message(
     guild: discord.Guild,
     channel: discord.TextChannel,
     config: dict[str, Any],
-    config_service: ConfigService,
-    session: Any,
 ) -> None:
-    """Create verification panel in a channel.
+    """Create verification panel in a channel and remember where it was posted.
 
     Args:
         cog (VerificationCogHandlers): Cog instance.
         guild (discord.Guild): Panel guild.
         channel (discord.TextChannel): Channel where to create.
         config (dict[str, Any]): Cog configuration.
-        config_service (ConfigService): Config service (for set_value).
-        session (Any): Database session.
     """
     # Check if verification is enabled
     verification_enabled = config.get(ConfigKey.VERIFICATION_ENABLED)
@@ -254,20 +265,9 @@ async def create_verification_message(
             new_message = await channel.send(embed=embed, view=view)
         else:
             new_message = await channel.send(embed=embed)
-        await config_service.set_value(
-            guild_id=guild.id,
-            cog_name=COG_NAME,
-            key=ConfigKey.PANEL_MESSAGE_ID,
-            value=new_message.id,
+        await _store_panel_location(
+            cog=cog, guild=guild, message_id=new_message.id, channel_id=channel.id
         )
-        await config_service.set_value(
-            guild_id=guild.id,
-            cog_name=COG_NAME,
-            key=ConfigKey.PANEL_CHANNEL_ID,
-            value=channel.id,
-        )
-        await session.commit()
-        cog._config_cache.invalidate(guild.id)
         logger.info(f"[{guild.name}] Verification panel created in #{channel.name}")
     except discord.Forbidden:
         logger.error(f"[{guild.name}] No permission to send panel in #{channel.name}")

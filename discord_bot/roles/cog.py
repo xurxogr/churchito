@@ -1457,82 +1457,86 @@ class RolesCog(commands.Cog):
             )
             return
 
+        # Only the lookup needs the database; the session is closed before the
+        # long chain of Discord calls (fetch, edit, one request per reaction)
         async with self.bot.database.session() as session:
-            service = ReactionRolesService(session)
+            panel = await ReactionRolesService(session).get_by_name(
+                guild_id=interaction.guild.id, name=panel_name
+            )
 
-            panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
+        if not panel:
+            await interaction.response.send_message(
+                config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
+                ephemeral=True,
+            )
+            return
 
-            if not panel.message_id:
-                await interaction.response.send_message(
-                    f"Panel **{panel_name}** is not posted yet. Use `post` first.",
-                    ephemeral=True,
-                )
-                return
+        if not panel.message_id:
+            await interaction.response.send_message(
+                f"Panel **{panel_name}** is not posted yet. Use `post` first.",
+                ephemeral=True,
+            )
+            return
 
-            # Get channel and message
-            channel = interaction.guild.get_channel(panel.channel_id)
-            if not isinstance(channel, discord.TextChannel):
-                await interaction.response.send_message(
-                    "Target channel not found.",
-                    ephemeral=True,
-                )
-                return
+        # Get channel and message
+        channel = interaction.guild.get_channel(panel.channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "Target channel not found.",
+                ephemeral=True,
+            )
+            return
 
-            await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
 
-            try:
-                message = await channel.fetch_message(panel.message_id)
+        try:
+            message = await channel.fetch_message(panel.message_id)
 
-                # Update embed
-                embed = build_panel_embed(panel=panel, guild=interaction.guild)
-                await message.edit(embed=embed)
+            # Update embed
+            embed = build_panel_embed(panel=panel, guild=interaction.guild)
+            await message.edit(embed=embed)
 
-                # Clear and re-add reactions
-                await message.clear_reactions()
-                for mapping in panel.role_mappings:
-                    emoji = self._mapping_to_partial_emoji(mapping)
-                    if emoji:
-                        try:
-                            await message.add_reaction(emoji)
-                        except discord.HTTPException as e:
-                            guild_name = interaction.guild.name
-                            logger.warning(f"[{guild_name}] Failed to add reaction: {e}")
+            # Clear and re-add reactions
+            await message.clear_reactions()
+            for mapping in panel.role_mappings:
+                emoji = self._mapping_to_partial_emoji(mapping)
+                if emoji:
+                    try:
+                        await message.add_reaction(emoji)
+                    except discord.HTTPException as e:
+                        guild_name = interaction.guild.name
+                        logger.warning(f"[{guild_name}] Failed to add reaction: {e}")
 
-                await interaction.followup.send(
-                    f"Panel **{panel_name}** refreshed!",
-                    ephemeral=True,
-                )
+            await interaction.followup.send(
+                f"Panel **{panel_name}** refreshed!",
+                ephemeral=True,
+            )
 
-                await self._send_panel_edited_audit(
-                    guild=interaction.guild, config=config, panel=panel, member=member
-                )
+            await self._send_panel_edited_audit(
+                guild=interaction.guild, config=config, panel=panel, member=member
+            )
 
-            except discord.NotFound:
-                # The posted message is gone (deleted by hand or by a purge).
-                # Clear the stale ID before answering: `post` refuses to run
-                # while it is set, so keeping it would lock the panel out of
-                # both commands and force a trip to the dashboard.
-                await service.set_message_id(
+        except discord.NotFound:
+            # The posted message is gone (deleted by hand or by a purge).
+            # Clear the stale ID before answering: `post` refuses to run
+            # while it is set, so keeping it would lock the panel out of
+            # both commands and force a trip to the dashboard.
+            async with self.bot.database.session() as session:
+                await ReactionRolesService(session).set_message_id(
                     panel_id=panel.id, message_id=None, guild_name=interaction.guild.name
                 )
                 await session.commit()
-                self.invalidate_panel_cache(interaction.guild.id)
-                await interaction.followup.send(
-                    "Panel message not found - it may have been deleted. "
-                    "The panel is now unposted; use `post` to create a new one.",
-                    ephemeral=True,
-                )
-            except discord.Forbidden:
-                await interaction.followup.send(
-                    "Cannot edit that message - check permissions.",
-                    ephemeral=True,
-                )
+            self.invalidate_panel_cache(interaction.guild.id)
+            await interaction.followup.send(
+                "Panel message not found - it may have been deleted. "
+                "The panel is now unposted; use `post` to create a new one.",
+                ephemeral=True,
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Cannot edit that message - check permissions.",
+                ephemeral=True,
+            )
 
     async def _handle_delete(
         self,
@@ -1567,24 +1571,27 @@ class RolesCog(commands.Cog):
             service = ReactionRolesService(session)
 
             panel = await service.get_by_name(guild_id=interaction.guild.id, name=panel_name)
-            if not panel:
-                await interaction.response.send_message(
-                    config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
-                    ephemeral=True,
-                )
-                return
+            if panel:
+                await service.delete(panel_id=panel.id, guild_name=interaction.guild.name)
+                await session.commit()
 
-            # Delete the message if posted (missing or forbidden is tolerated)
-            if panel.message_id:
-                await delete_message(
-                    guild=interaction.guild,
-                    channel_id=panel.channel_id,
-                    message_id=panel.message_id,
-                )
+        if not panel:
+            await interaction.response.send_message(
+                config.get(ConfigKey.NOT_FOUND_TEXT) or "Panel not found.",
+                ephemeral=True,
+            )
+            return
 
-            await service.delete(panel_id=panel.id, guild_name=interaction.guild.name)
-            await session.commit()
-            self.invalidate_panel_cache(interaction.guild.id)
+        self.invalidate_panel_cache(interaction.guild.id)
+
+        # The row is gone and the session closed; now remove the posted message
+        # (missing or forbidden is tolerated)
+        if panel.message_id:
+            await delete_message(
+                guild=interaction.guild,
+                channel_id=panel.channel_id,
+                message_id=panel.message_id,
+            )
 
         await interaction.response.send_message(
             f"Panel **{panel_name}** deleted.",

@@ -381,67 +381,71 @@ class VerificationCog(commands.Cog):
             # rollback would leave the request awaiting screenshots forever
             await session.commit()
 
-            # Clean from memory
-            if user_id in self._pending_dm_verifications:
-                del self._pending_dm_verifications[user_id]
-            if not guild:
-                return
+        # The session is closed from here on: every call below is a Discord
+        # round-trip and none of them needs the database
 
-            # Update moderation message
-            rejected_status = format_message(
-                template=config.get(ConfigKey.STATUS_REJECTED),
-                moderator="Auto",
-                moderator_display_name="Auto",
+        # Clean from memory
+        if user_id in self._pending_dm_verifications:
+            del self._pending_dm_verifications[user_id]
+        if not guild:
+            return
+
+        # Update moderation message
+        rejected_status = format_message(
+            template=config.get(ConfigKey.STATUS_REJECTED),
+            moderator="Auto",
+            moderator_display_name="Auto",
+            reason=reason,
+        )
+        try:
+            await update_mod_message_status(
+                guild=guild,
+                request=request,
+                config=config,
+                status=rejected_status,
+                color=discord.Color.red(),
+                previous_statuses=[previous_status],
+            )
+        except discord.HTTPException as e:
+            # Best effort: the rejection is already committed and this runs
+            # in a background timer, so a failing edit must not skip the
+            # user DM and the tracker refresh below
+            logger.warning(
+                f"[{guild.name}] Could not update the mod message for the "
+                f"screenshot-timeout rejection: {e}"
+            )
+
+        # Notify the user
+        member = guild.get_member(user_id)
+        if member:
+            verification_type = VerificationType(request.verification_type)
+            type_display = get_verification_type_display(
+                verification_type=verification_type,
+                config=config,
+            )
+            rejection_msg = format_message(
+                template=config.get(ConfigKey.REJECTION_MESSAGE),
+                username=request.username,
+                server_name=guild.name,
+                verification_type=type_display,
                 reason=reason,
             )
             try:
-                await update_mod_message_status(
-                    guild=guild,
-                    request=request,
-                    config=config,
-                    status=rejected_status,
-                    color=discord.Color.red(),
-                    previous_statuses=[previous_status],
-                )
+                await member.send(rejection_msg)
             except discord.HTTPException as e:
-                # Best effort: the rejection is already committed and this runs
-                # in a background timer, so a failing edit must not skip the
-                # user DM and the tracker refresh below
+                # Best effort: an undeliverable or over-limit DM must not
+                # skip the tracker refresh below
                 logger.warning(
-                    f"[{guild.name}] Could not update the mod message for the "
-                    f"screenshot-timeout rejection: {e}"
+                    f"[{guild.name}] Could not DM the timeout rejection to {member.name}: {e}"
                 )
 
-            # Notify the user
-            member = guild.get_member(user_id)
-            if member:
-                verification_type = VerificationType(request.verification_type)
-                type_display = get_verification_type_display(
-                    verification_type=verification_type,
-                    config=config,
-                )
-                rejection_msg = format_message(
-                    template=config.get(ConfigKey.REJECTION_MESSAGE),
-                    username=request.username,
-                    server_name=guild.name,
-                    verification_type=type_display,
-                    reason=reason,
-                )
-                try:
-                    await member.send(rejection_msg)
-                except discord.HTTPException as e:
-                    # Best effort: an undeliverable or over-limit DM must not
-                    # skip the tracker refresh below
-                    logger.warning(
-                        f"[{guild.name}] Could not DM the timeout rejection to {member.name}: {e}"
-                    )
-
-            # Update tracker
+        # Update tracker in a fresh short session (it may store the tracker message ID)
+        async with self.bot.database.session() as session:
             await update_tracker_message(
                 guild=guild,
                 config=config,
-                verification_service=verification_service,
-                config_service=config_service,
+                verification_service=VerificationService(session=session),
+                config_service=ConfigService(session=session),
             )
             await session.commit()
 
@@ -1062,8 +1066,6 @@ class VerificationCog(commands.Cog):
         guild: discord.Guild,
         channel: discord.TextChannel,
         config: dict[str, Any],
-        config_service: ConfigService,
-        session: Any,
     ) -> None:
         """Create verification panel in a channel.
 
@@ -1071,17 +1073,8 @@ class VerificationCog(commands.Cog):
             guild (discord.Guild): Panel guild
             channel (discord.TextChannel): Channel where to create
             config (dict[str, Any]): Cog configuration
-            config_service (ConfigService): Config service
-            session (Any): Database session
         """
-        await create_verification_message(
-            cog=self,
-            guild=guild,
-            channel=channel,
-            config=config,
-            config_service=config_service,
-            session=session,
-        )
+        await create_verification_message(cog=self, guild=guild, channel=channel, config=config)
 
     async def _update_mod_message_for_review(
         self,
