@@ -535,7 +535,19 @@ change never run two passes over the same members at once.
 
 ### Slash command syncs
 
-Stockpile, Roles and Purge push their per-guild command tree through
+Stockpile, Roles and Purge share the per-guild command lifecycle through the
+`GuildCommandCog` base (`discord_bot/common/cogs/guild_command_cog.py`): the
+`CogConfigCache`-backed `_is_cog_enabled` / `_get_config` helpers, the
+`_registered_commands` registry, `_unregister_guild_commands`,
+`_sync_guild_commands`, `recover_guild_commands`, `_start`, `cog_load` /
+`cog_unload`, the `on_ready` / `on_guild_join` / `on_guild_remove` listeners
+and the dashboard callbacks `on_cog_toggled` / `on_config_changed` (driven by
+the `command_registration_keys` class attribute). Each cog implements only
+`_register_guild_commands` and overrides the hooks it extends (Purge's
+expiration loop, Stockpile's pinned message, each cog's extra caches on
+`on_guild_remove`), calling `super()`.
+
+They push their per-guild command tree through
 `sync_guild_commands` (`discord_bot/common/utils/command_sync.py`), which
 logs the outcome and raises `CommandSyncError` when Discord rejects the sync
 (e.g. `403 Missing Access`). Startup paths (`on_ready`, `on_guild_join`)
@@ -562,11 +574,17 @@ also restores active purges and starts the expiration loop.
 
 ### Base Cog Methods
 
-All cogs inherit:
+All cogs expose (the dashboard reads it):
 ```python
 def get_locked_options(self) -> dict[str, dict]:
     """Return options that are locked by deployment config."""
 ```
+
+Cogs with per-guild slash commands (Purge, Roles, Stockpile) extend
+`GuildCommandCog` (`discord_bot/common/cogs/`), which provides that default
+plus the command registry, cache-backed config helpers, lifecycle hooks and
+`recover_guild_commands` (used by the bot on `CommandNotFound` and by the
+health checker). See "Slash command syncs" above.
 
 ### View Persistence
 

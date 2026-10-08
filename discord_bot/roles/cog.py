@@ -2,7 +2,6 @@
 
 import logging
 import re
-from contextlib import suppress
 from typing import Any, override
 
 import discord
@@ -10,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from discord_bot.bot import DiscordBot
-from discord_bot.common.services.cog_config_cache import CogConfigCache
+from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.utils import (
     KeyedLocks,
@@ -21,7 +20,6 @@ from discord_bot.common.utils import (
     has_any_of_roles,
     utc_timestamp,
 )
-from discord_bot.common.utils.command_sync import CommandSyncError, sync_guild_commands
 from discord_bot.roles.config import COG_NAME, ROLES_CONFIG_SCHEMA
 from discord_bot.roles.enums import ConfigKey
 from discord_bot.roles.formatters import (
@@ -46,8 +44,10 @@ _PANEL_MESSAGES_CACHE_TTL_SECONDS = 300.0
 DEFAULT_COMMAND_PREFIX = "roles"
 
 
-class RolesCog(commands.Cog):
+class RolesCog(GuildCommandCog):
     """Cog for reaction role management."""
+
+    command_registration_keys = frozenset({ConfigKey.COMMAND_PREFIX})
 
     def __init__(self, bot: DiscordBot) -> None:
         """Initialize the roles cog.
@@ -55,13 +55,10 @@ class RolesCog(commands.Cog):
         Args:
             bot: Bot instance
         """
-        self.bot = bot
-        # Track registered commands per guild: {guild_id: {"prefix": name, ...}}
-        self._registered_commands: dict[int, dict[str, str]] = {}
+        super().__init__(bot=bot, cog_name=COG_NAME, label="roles")
         # User locks to prevent race conditions
         self._user_locks = KeyedLocks()
-        # Per-guild caches for the reaction hot path and the command handlers
-        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
+        # Posted panel messages per guild, for the reaction hot path
         self._panel_messages_cache: TTLCache[int, frozenset[tuple[int, int]]] = TTLCache(
             ttl_seconds=_PANEL_MESSAGES_CACHE_TTL_SECONDS
         )
@@ -77,29 +74,18 @@ class RolesCog(commands.Cog):
         """
         self._panel_messages_cache.invalidate(guild_id)
 
-    def get_locked_options(self) -> dict[str, dict[str, Any]]:
-        """Get options locked by deployment configuration.
-
-        Returns:
-            dict[str, dict[str, Any]]: Map of key -> {locked, reason}
-        """
-        return {}
-
     # ===== DYNAMIC COMMAND REGISTRATION =====
 
+    @override
     async def _register_guild_commands(self, guild: discord.Guild) -> None:
         """Register roles commands for a guild.
 
         Args:
             guild: Discord guild
         """
-        if not await self._is_cog_enabled(guild.id):
-            logger.debug(f"[{guild.name}] Roles cog disabled, not registering commands")
-            if guild.id in self._registered_commands:
-                await self._unregister_guild_commands(guild)
+        config = await self._config_if_enabled(guild)
+        if config is None:
             return
-
-        config = await self._get_config(guild.id)
         old_prefix = self._registered_commands.get(guild.id, {}).get("prefix")
         prefix = choose_command_name(
             tree=self.bot.tree,
@@ -253,116 +239,19 @@ class RolesCog(commands.Cog):
         ) -> None:
             await self._handle_info(interaction, panel)
 
-    async def _unregister_guild_commands(self, guild: discord.Guild) -> None:
-        """Remove registered commands from a guild.
-
-        Args:
-            guild: Discord guild
-        """
-        commands_data = self._registered_commands.get(guild.id, {})
-        prefix = commands_data.get("prefix")
-        if prefix:
-            self.bot.tree.remove_command(prefix, guild=guild)
-            logger.info(f"[{guild.name}] Roles command group '/{prefix}' removed")
-        if guild.id in self._registered_commands:
-            del self._registered_commands[guild.id]
-
-    async def _sync_guild_commands(self, guild: discord.Guild) -> None:
-        """Sync commands of a guild with Discord.
-
-        Args:
-            guild (discord.Guild): Discord guild.
-
-        Raises:
-            CommandSyncError: If Discord rejects the sync (already logged).
-        """
-        await sync_guild_commands(tree=self.bot.tree, guild=guild, label="roles")
-
     # ===== LIFECYCLE =====
-
-    @override
-    async def cog_load(self) -> None:
-        """Register commands right away when the cog is (re)loaded on a running bot.
-
-        At startup the guilds are not available yet, so registration waits for
-        ``on_ready``; after a dashboard reload the bot is already ready and
-        ``on_ready`` will not fire again.
-        """
-        if self.bot.is_ready():
-            await self._start()
-
-    @override
-    async def cog_unload(self) -> None:
-        """Drop this instance's commands from the tree so a reloaded cog can register them.
-
-        The tree keeps dynamically added commands (bound to this instance's
-        callbacks) across an extension reload; without this the new instance
-        would see every name as taken and the old code would keep serving.
-        """
-        await self._unregister_all_guild_commands()
-
-    async def _unregister_all_guild_commands(self) -> None:
-        """Remove the tracked commands of every guild from the command tree."""
-        for guild_id in list(self._registered_commands):
-            guild = self.bot.get_guild(guild_id)
-            if guild is None:
-                del self._registered_commands[guild_id]
-                continue
-            await self._unregister_guild_commands(guild)
-
-    async def _start(self) -> None:
-        """Register roles commands in every guild and sync them with Discord."""
-        logger.info("RolesCog: Registering commands in all guilds...")
-        changed_guilds: list[discord.Guild] = []
-        for guild in self.bot.guilds:
-            before = dict(self._registered_commands.get(guild.id, {}))
-            try:
-                await self._register_guild_commands(guild)
-            except Exception as e:
-                logger.error(f"[{guild.name}] Error registering roles commands: {e}")
-                continue
-            if self._registered_commands.get(guild.id, {}) != before:
-                changed_guilds.append(guild)
-
-        # Sync only guilds whose registration changed and completed cleanly:
-        # READY fires again on every reconnect with nothing new to push, and
-        # syncing after a failure would push a partial tree and wipe the
-        # guild's existing commands.
-        for guild in changed_guilds:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
-
-        logger.info("RolesCog: Command registration completed")
 
     # ===== EVENT LISTENERS =====
 
-    @commands.Cog.listener()
-    async def on_ready(self) -> None:
-        """Register commands when the bot is ready."""
-        await self._start()
-
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild) -> None:
-        """Register commands when the bot joins a guild.
-
-        Args:
-            guild: Guild the bot joined
-        """
-        logger.info(f"[{guild.name}] RolesCog: Bot joined, registering commands...")
-        await self._register_guild_commands(guild)
-        if guild.id in self._registered_commands:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
-
+    @override
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
-        """Drop guild commands and cached state when the bot leaves a guild.
+        """Drop guild commands, cached config and the cached panel messages.
 
         Args:
             guild (discord.Guild): Guild the bot left.
         """
-        await self._unregister_guild_commands(guild)
-        self._config_cache.invalidate(guild.id)
+        await super().on_guild_remove(guild)
         self._panel_messages_cache.invalidate(guild.id)
 
     @commands.Cog.listener()
@@ -973,62 +862,6 @@ class RolesCog(commands.Cog):
         await self._send_audit_message(guild, audit_channel_id, msg)
 
     # ===== CONFIG CHANGE CALLBACKS =====
-
-    async def on_config_changed(self, guild: discord.Guild, keys: list[str]) -> None:
-        """Handle configuration changes from the web dashboard.
-
-        Args:
-            guild: Guild where configuration changed
-            keys: List of configuration keys that changed
-        """
-        self._config_cache.invalidate(guild.id)
-        keys_set = set(keys)
-
-        # Re-register commands if prefix changed
-        if ConfigKey.COMMAND_PREFIX in keys_set:
-            logger.info(f"[{guild.name}] Command prefix changed, re-registering commands...")
-            await self._register_guild_commands(guild)
-            await self._sync_guild_commands(guild)
-
-    async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
-        """Handle when the cog is enabled or disabled.
-
-        Args:
-            guild: Guild where state changed
-            enabled: True if enabled, False if disabled
-        """
-        self._config_cache.invalidate(guild.id)
-        if enabled:
-            logger.info(f"[{guild.name}] Roles cog enabled, registering commands...")
-            await self._register_guild_commands(guild)
-            if guild.id in self._registered_commands:
-                await self._sync_guild_commands(guild)
-        else:
-            logger.info(f"[{guild.name}] Roles cog disabled, removing commands...")
-            await self._unregister_guild_commands(guild)
-            await self._sync_guild_commands(guild)
-
-    async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild (cached).
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            bool: True if enabled
-        """
-        return (await self._config_cache.get(guild_id)).enabled
-
-    async def _get_config(self, guild_id: int) -> dict[str, Any]:
-        """Get all config for this cog (cached).
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            dict[str, Any]: Configuration values
-        """
-        return (await self._config_cache.get(guild_id)).config
 
     # ===== AUTOCOMPLETE =====
 

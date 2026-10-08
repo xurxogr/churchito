@@ -1,7 +1,6 @@
 """Stockpile management cog."""
 
 import logging
-from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, override
 
@@ -10,8 +9,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.schemas.embed_section import EmbedConfig
-from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.embed_builder import PlaceholderContext, build_embed
@@ -26,7 +25,6 @@ from discord_bot.common.utils import (
     load_hex_cities,
     utc_timestamp,
 )
-from discord_bot.common.utils.command_sync import CommandSyncError, sync_guild_commands
 from discord_bot.common.utils.ttl_cache import TTLCache
 from discord_bot.stockpile.config import COG_NAME, STOCKPILE_CONFIG_SCHEMA
 from discord_bot.stockpile.enums import ConfigKey, ShowMode
@@ -86,8 +84,18 @@ STOCKPILE_COMMANDS: dict[str, tuple[str, str, str]] = {
 }
 
 
-class StockpileCog(commands.Cog):
+class StockpileCog(GuildCommandCog):
     """Cog for stockpile management."""
+
+    command_registration_keys = frozenset(
+        {
+            ConfigKey.ADD_COMMAND_NAME,
+            ConfigKey.SHOW_COMMAND_NAME,
+            ConfigKey.DELETE_COMMAND_NAME,
+            ConfigKey.EDIT_COMMAND_NAME,
+            ConfigKey.COMMAND_CHANNEL,
+        }
+    )
 
     def __init__(self, bot: DiscordBot) -> None:
         """Initialize the stockpile cog.
@@ -95,10 +103,7 @@ class StockpileCog(commands.Cog):
         Args:
             bot (DiscordBot): Bot instance
         """
-        self.bot = bot
-        # Track registered commands per guild:
-        # {guild_id: {"add": name, "show": name, "delete": name, "edit": name}}
-        self._registered_commands: dict[int, dict[str, str]] = {}
+        super().__init__(bot=bot, cog_name=COG_NAME, label="stockpile")
         # Per-guild locks so overlapping add commands cannot both create a
         # stockpile with the same name (names are only unique app-side)
         self._creation_locks = KeyedLocks()
@@ -106,40 +111,24 @@ class StockpileCog(commands.Cog):
         # one at a time: both would otherwise delete the same stored ID and
         # leave the extra message they post orphaned in the channel
         self._pinned_locks = KeyedLocks()
-        # Per-guild enabled flag + config: every command, autocomplete and
-        # role filter reads them, so they are served from memory and
-        # invalidated on config changes, toggles, guild removal and after
-        # the cog stores the pinned message IDs itself
-        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         # Name/location/view-role rows per guild for the name autocompletes,
         # dropped after every stockpile write the cog performs
         self._name_rows: TTLCache[int, list[StockpileNameRow]] = TTLCache(
             ttl_seconds=_NAME_ROWS_TTL_SECONDS
         )
 
-    def get_locked_options(self) -> dict[str, dict[str, Any]]:
-        """Get options locked by deployment configuration.
-
-        Returns:
-            dict[str, dict[str, Any]]: Map of key -> {locked, reason}
-        """
-        return {}
-
     # ===== DYNAMIC COMMAND REGISTRATION =====
 
+    @override
     async def _register_guild_commands(self, guild: discord.Guild) -> None:
         """Register stockpile commands for a guild.
 
         Args:
             guild (discord.Guild): Discord guild
         """
-        if not await self._is_cog_enabled(guild.id):
-            logger.debug(f"[{guild.name}] Stockpile cog disabled, not registering commands")
-            if guild.id in self._registered_commands:
-                await self._unregister_guild_commands(guild)
+        config = await self._config_if_enabled(guild)
+        if config is None:
             return
-
-        config = await self._get_config(guild.id)
 
         # Only register commands if a command channel is configured
         command_channel = config.get(ConfigKey.COMMAND_CHANNEL)
@@ -354,115 +343,12 @@ class StockpileCog(commands.Cog):
 
         return stockpile_edit_cmd
 
-    async def _unregister_guild_commands(self, guild: discord.Guild) -> None:
-        """Remove registered commands from a guild.
-
-        Args:
-            guild (discord.Guild): Discord guild
-        """
-        commands = self._registered_commands.get(guild.id, {})
-        for _key, command_name in list(commands.items()):
-            self.bot.tree.remove_command(command_name, guild=guild)
-            logger.info(f"[{guild.name}] Command '/{command_name}' removed")
-        if guild.id in self._registered_commands:
-            del self._registered_commands[guild.id]
-
-    async def _sync_guild_commands(self, guild: discord.Guild) -> None:
-        """Sync commands of a guild with Discord.
-
-        Args:
-            guild (discord.Guild): Discord guild.
-
-        Raises:
-            CommandSyncError: If Discord rejects the sync (already logged).
-        """
-        await sync_guild_commands(tree=self.bot.tree, guild=guild, label="stockpile")
-
     # ===== LIFECYCLE =====
 
     @override
-    async def cog_load(self) -> None:
-        """Register commands right away when the cog is (re)loaded on a running bot.
-
-        At startup the guilds are not available yet, so registration waits for
-        ``on_ready``; after a dashboard reload the bot is already ready and
-        ``on_ready`` will not fire again.
-        """
-        if self.bot.is_ready():
-            await self._start()
-
-    @override
-    async def cog_unload(self) -> None:
-        """Drop this instance's commands from the tree so a reloaded cog can register them.
-
-        The tree keeps dynamically added commands (bound to this instance's
-        callbacks) across an extension reload; without this the new instance
-        would see every name as taken and the old code would keep serving.
-        """
-        await self._unregister_all_guild_commands()
-
-    async def recover_guild_commands(self, guild: discord.Guild) -> bool:
-        """Put back the guild's commands that Discord still offers but the tree lost.
-
-        Called by the bot on ``CommandNotFound``. Tracked names whose command
-        is no longer in the tree are forgotten first, otherwise the regular
-        registration would skip them as already registered under that name.
-
-        Args:
-            guild (discord.Guild): Guild whose commands went stale
-
-        Returns:
-            bool: True when commands were registered and a sync was attempted
-        """
-        tracked = self._registered_commands.get(guild.id)
-        if tracked is not None:
-            self._registered_commands[guild.id] = {
-                key: name
-                for key, name in tracked.items()
-                if self.bot.tree.get_command(name, guild=guild) is not None
-            }
-        before = dict(self._registered_commands.get(guild.id, {}))
-
-        await self._register_guild_commands(guild)
-
-        if self._registered_commands.get(guild.id, {}) == before:
-            logger.debug(f"[{guild.name}] Stockpile commands already in the tree, nothing to do")
-            return False
-        logger.info(f"[{guild.name}] Stockpile commands restored, syncing with Discord")
-        with suppress(CommandSyncError):
-            await self._sync_guild_commands(guild)
-        return True
-
-    async def _unregister_all_guild_commands(self) -> None:
-        """Remove the tracked commands of every guild from the command tree."""
-        for guild_id in list(self._registered_commands):
-            guild = self.bot.get_guild(guild_id)
-            if guild is None:
-                del self._registered_commands[guild_id]
-                continue
-            await self._unregister_guild_commands(guild)
-
     async def _start(self) -> None:
         """Register stockpile commands in every guild, sync them and restore pinned messages."""
-        logger.info("StockpileCog: Registering commands in all guilds...")
-        changed_guilds: list[discord.Guild] = []
-        for guild in self.bot.guilds:
-            before = dict(self._registered_commands.get(guild.id, {}))
-            try:
-                await self._register_guild_commands(guild)
-            except Exception as e:
-                logger.error(f"[{guild.name}] Error registering stockpile commands: {e}")
-                continue
-            if self._registered_commands.get(guild.id, {}) != before:
-                changed_guilds.append(guild)
-
-        # Sync only guilds whose registration changed and completed cleanly:
-        # READY fires again on every reconnect with nothing new to push, and
-        # syncing after a failure would push a partial tree and wipe the
-        # guild's existing commands.
-        for guild in changed_guilds:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
+        await super()._start()
 
         # Restore pinned messages for all guilds
         for guild in self.bot.guilds:
@@ -471,37 +357,17 @@ class StockpileCog(commands.Cog):
             except Exception as e:
                 logger.error(f"[{guild.name}] Error restoring pinned message: {e}")
 
-        logger.info("StockpileCog: Command registration completed")
-
     # ===== EVENT LISTENERS =====
 
-    @commands.Cog.listener()
-    async def on_ready(self) -> None:
-        """Register commands when the bot is ready."""
-        await self._start()
-
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild) -> None:
-        """Register commands when the bot joins a guild.
-
-        Args:
-            guild (discord.Guild): Guild the bot joined
-        """
-        logger.info(f"[{guild.name}] StockpileCog: Bot joined, registering commands...")
-        await self._register_guild_commands(guild)
-        if guild.id in self._registered_commands:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
-
+    @override
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
-        """Drop guild commands and cached state when the bot leaves a guild.
+        """Drop guild commands, cached config and the autocomplete rows.
 
         Args:
             guild (discord.Guild): Guild the bot left.
         """
-        await self._unregister_guild_commands(guild)
-        self._config_cache.invalidate(guild.id)
+        await super().on_guild_remove(guild)
         self._name_rows.invalidate(guild.id)
 
     @commands.Cog.listener()
@@ -530,30 +396,19 @@ class StockpileCog(commands.Cog):
 
     # ===== CONFIG CHANGE CALLBACKS =====
 
+    @override
     async def on_config_changed(self, guild: discord.Guild, keys: list[str]) -> None:
-        """Handle configuration changes from the web dashboard.
+        """Re-register the commands and refresh the pinned message as needed.
 
         Args:
             guild (discord.Guild): Guild where configuration changed
             keys (list[str]): List of configuration keys that changed
+
+        Raises:
+            CommandSyncError: If Discord rejects the command sync.
         """
-        self._config_cache.invalidate(guild.id)
+        await super().on_config_changed(guild=guild, keys=keys)
         keys_set = set(keys)
-
-        # Keys that affect command registration
-        command_registration_keys = {
-            ConfigKey.ADD_COMMAND_NAME,
-            ConfigKey.SHOW_COMMAND_NAME,
-            ConfigKey.DELETE_COMMAND_NAME,
-            ConfigKey.EDIT_COMMAND_NAME,
-            ConfigKey.COMMAND_CHANNEL,
-        }
-
-        if keys_set & command_registration_keys:
-            changed = keys_set & command_registration_keys
-            logger.info(f"[{guild.name}] Config {changed} changed, re-registering commands...")
-            await self._register_guild_commands(guild)
-            await self._sync_guild_commands(guild)
 
         # Keys that affect pinned message
         pinned_message_keys = {
@@ -567,49 +422,22 @@ class StockpileCog(commands.Cog):
             logger.info(f"[{guild.name}] Config {changed} changed, updating pinned message...")
             await self._update_pinned_message(guild)
 
+    @override
     async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
-        """Handle when the cog is enabled or disabled.
+        """Register or remove the commands, then create or delete the pinned message.
 
         Args:
             guild (discord.Guild): Guild where state changed
             enabled (bool): True if enabled, False if disabled
+
+        Raises:
+            CommandSyncError: If Discord rejects the command sync.
         """
-        self._config_cache.invalidate(guild.id)
+        await super().on_cog_toggled(guild=guild, enabled=enabled)
         if enabled:
-            logger.info(f"[{guild.name}] Stockpile cog enabled, registering commands...")
-            await self._register_guild_commands(guild)
-            if guild.id in self._registered_commands:
-                await self._sync_guild_commands(guild)
-            # Create pinned message if configured
             await self._update_pinned_message(guild)
         else:
-            logger.info(f"[{guild.name}] Stockpile cog disabled, removing commands...")
-            await self._unregister_guild_commands(guild)
-            await self._sync_guild_commands(guild)
-            # Delete pinned message
             await self._delete_pinned_message(guild)
-
-    async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled for a guild (cached).
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            bool: True if enabled
-        """
-        return (await self._config_cache.get(guild_id)).enabled
-
-    async def _get_config(self, guild_id: int) -> dict[str, Any]:
-        """Get all config for this cog (cached).
-
-        Args:
-            guild_id (int): Guild ID
-
-        Returns:
-            dict[str, Any]: Configuration values
-        """
-        return (await self._config_cache.get(guild_id)).config
 
     async def _update_pinned_message(self, guild: discord.Guild) -> None:
         """Update the pinned message showing all stockpiles.

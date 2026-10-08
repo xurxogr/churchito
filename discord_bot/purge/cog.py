@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Sequence
-from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, override
 
@@ -11,8 +10,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
-from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.utils import (
     KeyedLocks,
@@ -21,7 +20,6 @@ from discord_bot.common.utils import (
     has_any_role,
     utc_timestamp,
 )
-from discord_bot.common.utils.command_sync import CommandSyncError, sync_guild_commands
 from discord_bot.purge.config import COG_NAME, PURGE_CONFIG_SCHEMA
 from discord_bot.purge.enums import ConfigKey, PurgeStatus, PurgeType
 from discord_bot.purge.execution import execute_purge
@@ -39,8 +37,23 @@ from discord_bot.purge.views import ModAuthorizationView, UserConfirmationView
 logger = logging.getLogger(__name__)
 
 
-class PurgeCog(commands.Cog):
+class PurgeCog(GuildCommandCog):
     """Cog for member purge management."""
+
+    command_registration_keys = frozenset(
+        {
+            # Common keys
+            ConfigKey.MOD_CHANNEL,
+            ConfigKey.USER_CHANNEL,
+            # War purge keys
+            ConfigKey.WAR_COMMAND_NAME,
+            ConfigKey.WAR_ADMIN_ROLES,
+            ConfigKey.WAR_AFFECTED_ROLES,
+            # Global purge keys
+            ConfigKey.GLOBAL_COMMAND_NAME,
+            ConfigKey.GLOBAL_ADMIN_ROLES,
+        }
+    )
 
     def __init__(self, bot: DiscordBot) -> None:
         """Initialize the cog.
@@ -48,9 +61,7 @@ class PurgeCog(commands.Cog):
         Args:
             bot (DiscordBot): Discord bot instance.
         """
-        self.bot = bot
-        # Track registered commands per guild and type: {guild_id: {"war": name, "global": name}}
-        self._registered_commands: dict[int, dict[str, str]] = {}
+        super().__init__(bot=bot, cog_name=COG_NAME, label="purge")
         # Track active purges in memory: {guild_id: (purge_id, expires_at)}
         self._active_purges: dict[int, tuple[int, datetime | None]] = {}
         # Track authorized purges for execution: {guild_id: (purge_id, scheduled_for)}
@@ -65,8 +76,6 @@ class PurgeCog(commands.Cog):
         # two overlapping votes would otherwise read the same list and the
         # second write would overwrite the first one (lost vote)
         self._vote_locks = KeyedLocks()
-        # Enabled flag + config per guild; refreshed on dashboard callbacks
-        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         # Cog-level settings (from env/json, not editable via web)
         self._cog_settings = get_purge_settings()
         logger.info("PurgeCog initialized")
@@ -80,6 +89,7 @@ class PurgeCog(commands.Cog):
         """
         return PURGE_CONFIG_SCHEMA
 
+    @override
     def get_locked_options(self) -> dict[str, dict[str, Any]]:
         """Get options locked by deployment configuration.
 
@@ -118,28 +128,6 @@ class PurgeCog(commands.Cog):
     # =========================================================================
     # Config helpers
     # =========================================================================
-
-    async def _is_cog_enabled(self, guild_id: int) -> bool:
-        """Check if the cog is enabled in a guild.
-
-        Args:
-            guild_id (int): Guild ID.
-
-        Returns:
-            bool: True if enabled.
-        """
-        return (await self._config_cache.get(guild_id)).enabled
-
-    async def _get_config(self, guild_id: int) -> dict[str, Any]:
-        """Get all cog configuration for a guild.
-
-        Args:
-            guild_id (int): Guild ID.
-
-        Returns:
-            dict[str, Any]: Cog configuration.
-        """
-        return (await self._config_cache.get(guild_id)).config
 
     def _get_available_purge_types(self, config: dict[str, Any]) -> dict[str, bool]:
         """Check which purge types have complete configuration.
@@ -248,6 +236,7 @@ class PurgeCog(commands.Cog):
     # Dynamic command registration
     # =========================================================================
 
+    @override
     async def _register_guild_commands(self, guild: discord.Guild) -> None:
         """Register commands for a guild based on its configuration.
 
@@ -257,15 +246,9 @@ class PurgeCog(commands.Cog):
         Args:
             guild (discord.Guild): Discord guild.
         """
-        # Check if cog is enabled
-        if not await self._is_cog_enabled(guild.id):
-            logger.debug(f"[{guild.name}] Purge cog disabled, not registering commands")
-            # Unregister if there were commands registered
-            if guild.id in self._registered_commands:
-                await self._unregister_guild_commands(guild)
+        config = await self._config_if_enabled(guild)
+        if config is None:
             return
-
-        config = await self._get_config(guild.id)
 
         # Check which purge types are available
         available_types = self._get_available_purge_types(config)
@@ -370,30 +353,6 @@ class PurgeCog(commands.Cog):
         self.bot.tree.add_command(purge_command, guild=guild)
         self._registered_commands[guild.id][command_key] = command_name
         logger.info(f"[{guild.name}] Command '/{command_name}' registered")
-
-    async def _unregister_guild_commands(self, guild: discord.Guild) -> None:
-        """Remove registered commands from a guild.
-
-        Args:
-            guild (discord.Guild): Discord guild.
-        """
-        commands = self._registered_commands.get(guild.id, {})
-        for _purge_type, command_name in list(commands.items()):
-            self.bot.tree.remove_command(command_name, guild=guild)
-            logger.info(f"[{guild.name}] Command '/{command_name}' removed")
-        if guild.id in self._registered_commands:
-            del self._registered_commands[guild.id]
-
-    async def _sync_guild_commands(self, guild: discord.Guild) -> None:
-        """Sync commands of a guild with Discord.
-
-        Args:
-            guild (discord.Guild): Discord guild.
-
-        Raises:
-            CommandSyncError: If Discord rejects the sync (already logged).
-        """
-        await sync_guild_commands(tree=self.bot.tree, guild=guild, label="purge")
 
     # =========================================================================
     # Command handlers
@@ -1305,65 +1264,16 @@ class PurgeCog(commands.Cog):
     # Event listeners
     # =========================================================================
 
-    @commands.Cog.listener()
-    async def on_ready(self) -> None:
-        """Register commands and restore purge state when the bot is ready."""
-        await self._start()
-
-    @override
-    async def cog_load(self) -> None:
-        """Register commands right away when the cog is (re)loaded on a running bot.
-
-        At startup the guilds are not available yet, so registration waits for
-        ``on_ready``; after a dashboard reload the bot is already ready and
-        ``on_ready`` will not fire again.
-        """
-        if self.bot.is_ready():
-            await self._start()
-
     @override
     async def cog_unload(self) -> None:
-        """Drop this instance's commands from the tree so a reloaded cog can register them.
-
-        The tree keeps dynamically added commands (bound to this instance's
-        callbacks) across an extension reload; without this the new instance
-        would see every name as taken and the old code would keep serving.
-        """
+        """Stop the expiration loop before dropping this instance's commands."""
         self.expiration_check_loop.cancel()
-        await self._unregister_all_guild_commands()
+        await super().cog_unload()
 
-    async def _unregister_all_guild_commands(self) -> None:
-        """Remove the tracked commands of every guild from the command tree."""
-        for guild_id in list(self._registered_commands):
-            guild = self.bot.get_guild(guild_id)
-            if guild is None:
-                del self._registered_commands[guild_id]
-                continue
-            await self._unregister_guild_commands(guild)
-
+    @override
     async def _start(self) -> None:
         """Register purge commands, restore active purges and start the expiration loop."""
-        logger.info("PurgeCog: Registering commands in all guilds...")
-        changed_guilds: list[discord.Guild] = []
-        for guild in self.bot.guilds:
-            before = dict(self._registered_commands.get(guild.id, {}))
-            try:
-                await self._register_guild_commands(guild)
-            except Exception as e:
-                logger.error(f"[{guild.name}] Error registering commands: {e}")
-                continue
-            if self._registered_commands.get(guild.id, {}) != before:
-                changed_guilds.append(guild)
-
-        # Sync only guilds whose registration changed and completed cleanly:
-        # READY fires again on every reconnect with nothing new to push, and
-        # syncing after a failure would push a partial tree and wipe the
-        # guild's existing commands.
-        for guild in changed_guilds:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
-
-        logger.info("PurgeCog: Command registration completed")
+        await super()._start()
 
         # Restore active purges from database
         await self._restore_active_purges()
@@ -1677,28 +1587,15 @@ class PurgeCog(commands.Cog):
         """Wait for the bot to be ready before starting the loop."""
         await self.bot.wait_until_ready()
 
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild) -> None:
-        """Register commands when the bot joins a guild.
-
-        Args:
-            guild (discord.Guild): Guild the bot joined.
-        """
-        logger.info(f"[{guild.name}] PurgeCog: Bot joined, registering commands...")
-        await self._register_guild_commands(guild)
-        if guild.id in self._registered_commands:
-            with suppress(CommandSyncError):
-                await self._sync_guild_commands(guild)
-
+    @override
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
-        """Drop guild commands and cached state when the bot leaves a guild.
+        """Drop guild commands, cached config and in-memory purge state.
 
         Args:
             guild (discord.Guild): Guild the bot left.
         """
-        await self._unregister_guild_commands(guild)
-        self._config_cache.invalidate(guild.id)
+        await super().on_guild_remove(guild)
         self._active_purges.pop(guild.id, None)
         self._authorized_purges.pop(guild.id, None)
         self._cancel_pending_purges.pop(guild.id, None)
@@ -1740,62 +1637,6 @@ class PurgeCog(commands.Cog):
     # =========================================================================
     # Config change callbacks
     # =========================================================================
-
-    async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
-        """Callback when the cog is enabled or disabled.
-
-        Args:
-            guild (discord.Guild): Guild where the state changed.
-            enabled (bool): True if enabled.
-        """
-        self._config_cache.invalidate(guild.id)
-        if enabled:
-            logger.info(f"[{guild.name}] PurgeCog enabled, registering commands...")
-            await self._register_guild_commands(guild)
-            if guild.id in self._registered_commands:
-                await self._sync_guild_commands(guild)
-        else:
-            logger.info(f"[{guild.name}] PurgeCog disabled, removing commands...")
-            await self._unregister_guild_commands(guild)
-            await self._sync_guild_commands(guild)
-
-    async def on_config_changed(self, guild: discord.Guild, keys: list[str]) -> None:
-        """Callback when cog configuration changes.
-
-        The dashboard saves every changed option in a single call, so the
-        commands are re-registered and synced inline; failures propagate to
-        the caller so the dashboard can report them.
-
-        Args:
-            guild (discord.Guild): Guild where configuration changed.
-            keys (list[str]): List of configuration keys that changed.
-
-        Raises:
-            CommandSyncError: If Discord rejects the command sync.
-        """
-        self._config_cache.invalidate(guild.id)
-        # Keys that affect command registration
-        essential_keys = {
-            # Common keys
-            ConfigKey.MOD_CHANNEL,
-            ConfigKey.USER_CHANNEL,
-            # War purge keys
-            ConfigKey.WAR_COMMAND_NAME,
-            ConfigKey.WAR_ADMIN_ROLES,
-            ConfigKey.WAR_AFFECTED_ROLES,
-            # Global purge keys
-            ConfigKey.GLOBAL_COMMAND_NAME,
-            ConfigKey.GLOBAL_ADMIN_ROLES,
-        }
-
-        if set(keys) & essential_keys:
-            changed = set(keys) & essential_keys
-            logger.debug(
-                f"Essential configuration {changed} changed in {guild.name}, "
-                "re-evaluating commands..."
-            )
-            await self._register_guild_commands(guild)
-            await self._sync_guild_commands(guild)
 
 
 async def setup(bot: DiscordBot) -> None:
