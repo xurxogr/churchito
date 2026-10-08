@@ -190,7 +190,10 @@ Publishes:
 
 - `start.py` - Start verification: pre-checks (enabled, mod channel, blocking roles,
   pending requests), create request, DM instructions/Steam request, mod message, tracker
-- `flow.py` - Moderator actions (accept/reject/review)
+- `mod_action.py` - Moderator decision plumbing: authorize + defer, validate request, publish decision
+- `approval.py` - Accept: role changes, approval DM, confirmation
+- `rejection.py` - Reject: reason selector, rejection DM, confirmation
+- `auto_reject_review.py` - Send an auto-rejected request back to manual review
 - `dm_intake.py` - DM with screenshots / Steam URL: store items, ack partial submissions,
   then API + Steam checks and mod notification (`handle_dm_screenshots`)
 - `auto_processing.py` - OCR integration (if enabled)

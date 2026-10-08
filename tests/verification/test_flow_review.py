@@ -3,11 +3,8 @@
 from unittest.mock import AsyncMock, MagicMock
 
 from discord_bot.verification.enums import ConfigKey, VerificationStatus
-from discord_bot.verification.handlers.flow import (
-    build_rejection_reasons,
-    is_auto_rejected,
-    review_refusal,
-)
+from discord_bot.verification.handlers.auto_reject_review import is_auto_rejected, review_refusal
+from discord_bot.verification.handlers.rejection import build_rejection_reasons
 
 
 class TestBuildRejectionReasons:

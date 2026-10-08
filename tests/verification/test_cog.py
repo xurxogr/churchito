@@ -9514,7 +9514,7 @@ class TestHandleReviewRevertFails:
                 verification_cog, "_get_all_config", new_callable=AsyncMock
             ) as mock_config,
             patch(
-                "discord_bot.verification.handlers.flow.VerificationService.revert_to_pending_review",
+                "discord_bot.verification.handlers.auto_reject_review.VerificationService.revert_to_pending_review",
                 new_callable=AsyncMock,
             ) as mock_revert,
         ):

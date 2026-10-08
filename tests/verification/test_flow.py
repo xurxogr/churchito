@@ -7,17 +7,19 @@ import pytest
 
 from discord_bot.common.services.database import DatabaseService
 from discord_bot.verification.enums import ConfigKey, VerificationStatus, VerificationType
-from discord_bot.verification.handlers.flow import (
-    ModActionContext,
+from discord_bot.verification.handlers.approval import (
     RoleChanges,
     _grant_approval,
-    _notify_rejection,
-    _publish_decision,
     apply_role_changes,
     approval_confirmation,
     approval_role_changes,
+)
+from discord_bot.verification.handlers.mod_action import (
+    ModActionContext,
+    _publish_decision,
     previous_statuses,
 )
+from discord_bot.verification.handlers.rejection import _notify_rejection
 from discord_bot.verification.service import VerificationService
 
 
@@ -287,7 +289,7 @@ class TestPublishDecisionPersistsFirst:
 
         with (
             patch(
-                "discord_bot.verification.handlers.flow.update_mod_message_status",
+                "discord_bot.verification.handlers.mod_action.update_mod_message_status",
                 new=AsyncMock(side_effect=discord.HTTPException(MagicMock(), "edit failed")),
             ),
             pytest.raises(discord.HTTPException),
