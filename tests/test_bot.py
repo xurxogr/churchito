@@ -19,13 +19,14 @@ from discord_bot.common.services import DatabaseService
 
 @pytest.fixture
 async def test_bot(
-    test_settings: AppSettings, test_database: DatabaseService
+    test_settings: AppSettings, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[DiscordBot]:
     """Fixture to create a test bot instance.
 
     Args:
         test_settings (AppSettings): Test application settings
         test_database (DatabaseService): Test database service
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
 
     Returns:
         DiscordBot: Test bot instance
@@ -33,13 +34,13 @@ async def test_bot(
     with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
         bot = DiscordBot(test_settings, test_database)
         # Mock necessary properties
-        type(bot).guilds = PropertyMock(return_value=[])
+        monkeypatch.setattr(type(bot), "guilds", PropertyMock(return_value=[]))
         mock_user = MagicMock()
         mock_user.name = "TestBot"
         mock_user.id = 123456789
-        type(bot).user = PropertyMock(return_value=mock_user)
+        monkeypatch.setattr(type(bot), "user", PropertyMock(return_value=mock_user))
         bot.load_extension = AsyncMock()
-        type(bot).cogs = PropertyMock(return_value={})
+        monkeypatch.setattr(type(bot), "cogs", PropertyMock(return_value={}))
         yield bot
 
 
@@ -462,17 +463,18 @@ async def test_monitor_event_loop_uses_custom_threshold(
 
 
 async def test_bot_on_ready_without_user(
-    test_settings: AppSettings, test_database: DatabaseService
+    test_settings: AppSettings, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Test on_ready when bot user is None.
 
     Args:
         test_settings: Test application settings
         test_database: Test database service
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
         bot = DiscordBot(test_settings, test_database)
-        type(bot).user = PropertyMock(return_value=None)
+        monkeypatch.setattr(type(bot), "user", PropertyMock(return_value=None))
 
         mock_emit = MagicMock()
         bot.event_bus.emit = mock_emit
@@ -484,11 +486,14 @@ async def test_bot_on_ready_without_user(
         mock_emit.assert_not_called()
 
 
-async def test_bot_on_ready_sync_error(test_bot: DiscordBot) -> None:
+async def test_bot_on_ready_sync_error(
+    test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test on_ready when tree.sync() raises an exception.
 
     Args:
         test_bot: Test bot instance
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     mock_emit = MagicMock()
     test_bot.event_bus.emit = mock_emit
@@ -496,7 +501,7 @@ async def test_bot_on_ready_sync_error(test_bot: DiscordBot) -> None:
     # Mock tree.sync to raise exception
     mock_tree = MagicMock()
     mock_tree.sync = AsyncMock(side_effect=Exception("Sync failed"))
-    type(test_bot).tree = PropertyMock(return_value=mock_tree)
+    monkeypatch.setattr(type(test_bot), "tree", PropertyMock(return_value=mock_tree))
 
     # Should handle error without propagating
     with patch("discord_bot.bot.logger") as mock_logger:
@@ -523,11 +528,14 @@ async def test_bot_on_ready_sync_error(test_bot: DiscordBot) -> None:
     )
 
 
-async def test_bot_on_ready_sync_success(test_bot: DiscordBot) -> None:
+async def test_bot_on_ready_sync_success(
+    test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test on_ready when tree.sync() succeeds.
 
     Args:
         test_bot: Test bot instance
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     mock_emit = MagicMock()
     test_bot.event_bus.emit = mock_emit
@@ -535,7 +543,7 @@ async def test_bot_on_ready_sync_success(test_bot: DiscordBot) -> None:
     # Mock tree.sync to return synced commands
     mock_tree = MagicMock()
     mock_tree.sync = AsyncMock(return_value=[MagicMock(), MagicMock()])
-    type(test_bot).tree = PropertyMock(return_value=mock_tree)
+    monkeypatch.setattr(type(test_bot), "tree", PropertyMock(return_value=mock_tree))
 
     with patch("discord_bot.bot.logger") as mock_logger:
         await test_bot.on_ready()
@@ -561,6 +569,7 @@ async def test_bot_setup_hook_creates_monitor_task(
     with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
         bot = DiscordBot(test_settings, test_database)
         bot.load_extension = AsyncMock()
+        bot._BotBase__tree = MagicMock()
         test_database.initialize = AsyncMock()
 
         # Mock _create_tables and _load_cogs
@@ -642,22 +651,25 @@ def test_bot_initialization_with_different_settings(
         assert bot.settings == custom_settings
 
 
-async def test_bot_on_ready_logs_guild_count(test_bot: DiscordBot) -> None:
+async def test_bot_on_ready_logs_guild_count(
+    test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test that on_ready logs guild count.
 
     Args:
         test_bot: Test bot instance
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     # Setup multiple guilds
     mock_guilds = [MagicMock(), MagicMock(), MagicMock()]
-    type(test_bot).guilds = PropertyMock(return_value=mock_guilds)
+    monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=mock_guilds))
 
     mock_emit = MagicMock()
     test_bot.event_bus.emit = mock_emit
 
     mock_tree = MagicMock()
     mock_tree.sync = AsyncMock(return_value=[])
-    type(test_bot).tree = PropertyMock(return_value=mock_tree)
+    monkeypatch.setattr(type(test_bot), "tree", PropertyMock(return_value=mock_tree))
 
     with patch("discord_bot.bot.logger") as mock_logger:
         await test_bot.on_ready()
@@ -896,6 +908,7 @@ async def test_bot_setup_hook_logs_progress(
     with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
         bot = DiscordBot(test_settings, test_database)
         bot.load_extension = AsyncMock()
+        bot._BotBase__tree = MagicMock()
         test_database.initialize = AsyncMock()
 
         with (
@@ -1007,12 +1020,16 @@ class TestOnReadyReconcilesGuilds:
     """on_ready must register guilds joined while the bot was offline and refresh names."""
 
     async def test_registers_guilds_missing_from_database(
-        self, test_bot: DiscordBot, test_database: DatabaseService
+        self, test_bot: DiscordBot, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A guild without a row is saved with the owner as inviter (no audit log access)."""
         guild = _ready_guild(guild_id=424242, name="Joined Offline", owner_id=777)
-        type(test_bot).guilds = PropertyMock(return_value=[guild])
-        type(test_bot).tree = PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[])))
+        monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=[guild]))
+        monkeypatch.setattr(
+            type(test_bot),
+            "tree",
+            PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[]))),
+        )
 
         await test_bot.on_ready()
 
@@ -1025,15 +1042,19 @@ class TestOnReadyReconcilesGuilds:
         assert row.invited_by_id == 777
 
     async def test_refreshes_renamed_guild_without_touching_inviter(
-        self, test_bot: DiscordBot, test_database: DatabaseService
+        self, test_bot: DiscordBot, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A known guild gets its name updated but keeps who invited the bot."""
         async with test_database.session() as session:
             session.add(GuildModel(id=515151, name="Old Name", invited_by_id=42))
             await session.commit()
         guild = _ready_guild(guild_id=515151, name="New Name", owner_id=777)
-        type(test_bot).guilds = PropertyMock(return_value=[guild])
-        type(test_bot).tree = PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[])))
+        monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=[guild]))
+        monkeypatch.setattr(
+            type(test_bot),
+            "tree",
+            PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[]))),
+        )
 
         await test_bot.on_ready()
 
@@ -1045,27 +1066,33 @@ class TestOnReadyReconcilesGuilds:
         assert row.invited_by_id == 42
 
     async def test_known_unchanged_guild_is_not_rewritten(
-        self, test_bot: DiscordBot, test_database: DatabaseService
+        self, test_bot: DiscordBot, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A guild whose row is current is left alone."""
         async with test_database.session() as session:
             session.add(GuildModel(id=616161, name="Same", invited_by_id=42))
             await session.commit()
         guild = _ready_guild(guild_id=616161, name="Same", owner_id=777)
-        type(test_bot).guilds = PropertyMock(return_value=[guild])
-        type(test_bot).tree = PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[])))
+        monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=[guild]))
+        monkeypatch.setattr(
+            type(test_bot),
+            "tree",
+            PropertyMock(return_value=MagicMock(sync=AsyncMock(return_value=[]))),
+        )
 
         with patch.object(test_bot, "_save_guild", new_callable=AsyncMock) as mock_save:
             await test_bot.on_ready()
 
         mock_save.assert_not_awaited()
 
-    async def test_reconciliation_failure_does_not_stop_startup(self, test_bot: DiscordBot) -> None:
+    async def test_reconciliation_failure_does_not_stop_startup(
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A database error while saving a guild is logged and on_ready carries on."""
         guild = _ready_guild(guild_id=717171, name="Broken", owner_id=777)
-        type(test_bot).guilds = PropertyMock(return_value=[guild])
+        monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=[guild]))
         mock_tree = MagicMock(sync=AsyncMock(return_value=[]))
-        type(test_bot).tree = PropertyMock(return_value=mock_tree)
+        monkeypatch.setattr(type(test_bot), "tree", PropertyMock(return_value=mock_tree))
         mock_emit = MagicMock()
         test_bot.event_bus.emit = mock_emit
 
@@ -1169,17 +1196,18 @@ async def test_on_guild_join_fallback_to_owner_when_guild_me_is_none(
 
 
 async def test_on_guild_join_fallback_to_owner_when_bot_user_is_none(
-    test_settings: AppSettings, test_database: DatabaseService
+    test_settings: AppSettings, test_database: DatabaseService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Test that on_guild_join uses owner when self.user is None.
 
     Args:
         test_settings: Test application settings
         test_database: Test database service
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     with patch("discord_bot.bot.commands.Bot.__init__", return_value=None):
         bot = DiscordBot(test_settings, test_database)
-        type(bot).user = PropertyMock(return_value=None)
+        monkeypatch.setattr(type(bot), "user", PropertyMock(return_value=None))
 
         mock_guild = MagicMock()
         mock_guild.id = 123456
@@ -1580,11 +1608,14 @@ async def test_save_guild_logs_success(
 # Tests for on_guild_remove
 
 
-async def test_on_guild_remove_logs_info(test_bot: DiscordBot) -> None:
+async def test_on_guild_remove_logs_info(
+    test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Test that on_guild_remove logs removal.
 
     Args:
         test_bot: Test bot instance
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch
     """
     mock_guild = MagicMock()
     mock_guild.id = 123456
@@ -1592,7 +1623,7 @@ async def test_on_guild_remove_logs_info(test_bot: DiscordBot) -> None:
 
     # Mock guilds list (remaining servers)
     mock_remaining_guilds = [MagicMock(), MagicMock()]
-    type(test_bot).guilds = PropertyMock(return_value=mock_remaining_guilds)
+    monkeypatch.setattr(type(test_bot), "guilds", PropertyMock(return_value=mock_remaining_guilds))
 
     with patch("discord_bot.bot.logger") as mock_logger:
         await test_bot.on_guild_remove(mock_guild)
@@ -1827,14 +1858,18 @@ class TestStaleCommandRecovery:
         interaction.response.autocomplete.assert_awaited_once_with([])
         interaction.response.send_message.assert_not_called()
 
-    async def test_recovers_commands_through_the_cogs(self, test_bot: DiscordBot) -> None:
+    async def test_recovers_commands_through_the_cogs(
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Every cog exposing recover_guild_commands is asked to restore the guild."""
         guild = self._guild()
         healing_cog = MagicMock()
         healing_cog.recover_guild_commands = AsyncMock()
         plain_cog = MagicMock(spec=[])  # no recover_guild_commands attribute
-        type(test_bot).cogs = PropertyMock(
-            return_value={"Healing": healing_cog, "Plain": plain_cog}
+        monkeypatch.setattr(
+            type(test_bot),
+            "cogs",
+            PropertyMock(return_value={"Healing": healing_cog, "Plain": plain_cog}),
         )
 
         with patch("discord_bot.bot.logger"):
@@ -1845,13 +1880,17 @@ class TestStaleCommandRecovery:
 
         healing_cog.recover_guild_commands.assert_awaited_once_with(guild=guild)
 
-    async def test_recovery_runs_once_per_guild_within_cooldown(self, test_bot: DiscordBot) -> None:
+    async def test_recovery_runs_once_per_guild_within_cooldown(
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A stale command fires one error per keystroke; only the first triggers a recovery."""
         guild = self._guild()
         other_guild = self._guild(guild_id=999)
         healing_cog = MagicMock()
         healing_cog.recover_guild_commands = AsyncMock()
-        type(test_bot).cogs = PropertyMock(return_value={"Healing": healing_cog})
+        monkeypatch.setattr(
+            type(test_bot), "cogs", PropertyMock(return_value={"Healing": healing_cog})
+        )
         error = discord.app_commands.CommandNotFound("stockpile_show", [])
 
         with patch("discord_bot.bot.logger"):
@@ -1864,11 +1903,15 @@ class TestStaleCommandRecovery:
         awaited = {c.kwargs["guild"].id for c in healing_cog.recover_guild_commands.await_args_list}
         assert awaited == {guild.id, other_guild.id}
 
-    async def test_no_recovery_outside_a_guild(self, test_bot: DiscordBot) -> None:
+    async def test_no_recovery_outside_a_guild(
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Commands are registered per guild; a DM interaction has nothing to restore."""
         healing_cog = MagicMock()
         healing_cog.recover_guild_commands = AsyncMock()
-        type(test_bot).cogs = PropertyMock(return_value={"Healing": healing_cog})
+        monkeypatch.setattr(
+            type(test_bot), "cogs", PropertyMock(return_value={"Healing": healing_cog})
+        )
 
         with patch("discord_bot.bot.logger"):
             await test_bot._on_app_command_error(
@@ -1879,7 +1922,7 @@ class TestStaleCommandRecovery:
         healing_cog.recover_guild_commands.assert_not_awaited()
 
     async def test_failing_cog_is_logged_and_does_not_stop_the_others(
-        self, test_bot: DiscordBot
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """One cog's recovery error is logged; the remaining cogs still get their turn."""
         guild = self._guild()
@@ -1888,8 +1931,10 @@ class TestStaleCommandRecovery:
         broken_cog.recover_guild_commands = AsyncMock(side_effect=RuntimeError("db down"))
         healing_cog = MagicMock()
         healing_cog.recover_guild_commands = AsyncMock()
-        type(test_bot).cogs = PropertyMock(
-            return_value={"Broken": broken_cog, "Healing": healing_cog}
+        monkeypatch.setattr(
+            type(test_bot),
+            "cogs",
+            PropertyMock(return_value={"Broken": broken_cog, "Healing": healing_cog}),
         )
 
         with patch("discord_bot.bot.logger") as mock_logger:
@@ -2058,7 +2103,9 @@ class TestGatewayWatchdogWiring:
 
         assert task.cancelled()
 
-    async def test_gateway_events_update_the_watchdog(self, test_bot: DiscordBot) -> None:
+    async def test_gateway_events_update_the_watchdog(
+        self, test_bot: DiscordBot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """on_disconnect starts the downtime clock; on_resumed and on_ready clear it."""
         await test_bot.on_disconnect()
         assert test_bot.gateway_watchdog.down_for() is not None
@@ -2067,6 +2114,6 @@ class TestGatewayWatchdogWiring:
         assert test_bot.gateway_watchdog.down_for() is None
 
         await test_bot.on_disconnect()
-        type(test_bot).user = PropertyMock(return_value=None)
+        monkeypatch.setattr(type(test_bot), "user", PropertyMock(return_value=None))
         await test_bot.on_ready()
         assert test_bot.gateway_watchdog.down_for() is None
