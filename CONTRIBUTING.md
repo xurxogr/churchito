@@ -27,6 +27,13 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
+The Docker image installs the exact versions pinned in `uv.lock`. After
+changing `dependencies` in `pyproject.toml`, refresh the lock and commit it:
+
+```bash
+uv lock
+```
+
 ### 2. Configure Credentials
 
 The bot requires a Discord token. Choose one setup method:

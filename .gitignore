@@ -138,6 +138,7 @@ cython_debug/
 
 # Custom
 .vscode
+.codegraph/
 *.patch
 backup/
 logs/

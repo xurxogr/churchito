@@ -1,6 +1,7 @@
 # Git
 .git
 .gitignore
+*.patch
 
 # Python
 __pycache__
@@ -19,41 +20,62 @@ build
 venv
 env
 ENV
+.python-version
 
-# IDE
+# IDE and assistants
 .idea
 .vscode
 *.swp
 *.swo
+.claude
+.codegraph
 
-# Testing
+# Testing, linting and reports
+tests
 .pytest_cache
 .coverage
+.coverage.*
+coverage.json
+coverage.xml
 htmlcov
+.reports
+.mypy_cache
+.ruff_cache
 .tox
 .nox
+.pre-commit-config.yaml
 
-# Local data
+# Local data and scratch
 *.db
+*.db-journal
 data/
 logs/
 *.log
+backup/
+tmp/
+localhost/
 
 # Environment and config files (mounted separately)
 .env
 .env.local
 .env.*.local
 config.json
+purge.json
 
-# Documentation
+# Documentation (README.md is referenced by pyproject.toml)
 docs/
 *.md
 !README.md
 
-# Docker
+# Docker and local scripts
 Dockerfile
 docker-compose*.yml
+docker-compose.override.yml.example
 .docker
+docker-build.sh
+deploy-changes.sh
+run_bot.sh
+scripts/
 
 # CI/CD
 .github

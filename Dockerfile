@@ -6,32 +6,34 @@
 # Build stage
 FROM python:3.14-slim AS builder
 
+# uv installs the exact versions pinned in uv.lock (reproducible builds)
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+
 WORKDIR /app
 
-# Install build dependencies
+# Install build dependencies (only needed when a wheel is missing for 3.14)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Create virtual environment
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON=/usr/local/bin/python3 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
 
-# Install pip
-RUN pip install --no-cache-dir --upgrade pip
+# Dependencies first (cached unless pyproject.toml or uv.lock change).
+# --locked fails the build if the lock is out of date instead of resolving.
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-install-project
 
-# Copy only dependency-related files first (better caching)
-COPY pyproject.toml .
-
-# Create minimal package structure for pip install
-# This avoids needing the actual version file for dependency installation
-RUN mkdir -p discord_bot && \
-    echo '__version__ = "0.0.0"' > discord_bot/__version__.py && \
-    echo 'from discord_bot.__version__ import __version__' > discord_bot/__init__.py
-
-# Install dependencies (cached unless pyproject.toml changes)
-RUN pip install --no-cache-dir . && \
+# Then the project itself (console scripts and metadata)
+COPY README.md ./
+COPY discord_bot ./discord_bot
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-editable && \
     # Strip debug symbols to reduce image size
     find /opt/venv -name "*.so" -exec strip --strip-debug {} \; 2>/dev/null || true
 
@@ -58,11 +60,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Create non-root user
 RUN useradd --create-home --shell /bin/bash botuser
 
-# Copy application code
+# Copy application code (alembic.ini and migrations/ are read at startup)
 COPY --chown=botuser:botuser . .
-
-# Create entry point scripts (deps already installed)
-RUN pip install --no-cache-dir --no-deps .
 
 # Write git info to file for runtime access
 RUN echo "GIT_COMMIT_HASH=${GIT_COMMIT_HASH}" > /app/.git_info && \
@@ -73,8 +72,10 @@ RUN echo "GIT_COMMIT_HASH=${GIT_COMMIT_HASH}" > /app/.git_info && \
 # Create data directory for SQLite (if used) and logs
 RUN mkdir -p /app/data /app/logs && chown -R botuser:botuser /app/data /app/logs
 
-# Add /app to PYTHONPATH
-ENV PYTHONPATH=/app
+# /app first so the copied source (and discord_bot/data) wins over the venv copy
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 # Switch to non-root user
 USER botuser
