@@ -283,7 +283,7 @@ protocol in `cog_protocol.py`, so none of them imports the cog back:
 | `confirmation.py` | `handle_confirm`: toggles the member's confirmation and the reaction role (best effort) |
 | `messaging.py` | `create_mod_view`, `update_mod_message`, `send_user_message`, `authorize_purge` (status change + execution tracking + announcement) |
 | `scheduler.py` | `restore_active_purges` on boot and the loop checks: expirations, CANCEL_PENDING reverts, ready executions, message retention |
-| `execution.py`, `phases.py`, `plan.py`, `results.py` | The execution engine (below) |
+| `execution.py`, `phases/`, `plan.py`, `results.py` | The execution engine (below) |
 
 ### Data Models
 
@@ -356,12 +356,18 @@ async def execute_purge(cog: PurgeCog, guild_id: int, purge_id: int) -> None:
 (cleaning, promotions, global removal, reaction-role cleanup; always
 followed by `results.flush()`) → `_finalize_purge_record` → `_publish_outcome`.
 
-**File:** `discord_bot/purge/phases.py` — the phases themselves:
-`execute_cleaning_phase` / `execute_global_cleaning_phase` (non-confirmed
-users), `execute_promotion_phase` (`build_promotion_map` → role promotions →
-default promotion), `execute_global_removal_phase`, plus `apply_cleaning_to_member`,
-`make_execution_log` and the audit helpers (`PhaseContext`, `_append_log`,
-`_update_progress`).
+**Package:** `discord_bot/purge/phases/` — the phases themselves. The
+package `__init__` re-exports the public API used by `execution.py`:
+
+- `context.py` — `make_execution_log` (bounded deque), `PhaseContext` and the
+  audit helpers `append_log` / `update_progress`.
+- `roles.py` — role helpers shared by cleaning and promotion
+  (`member_role_ids`, `replacement_roles`, `set_member_roles`, `refreshed_member`).
+- `cleaning.py` — `apply_cleaning_to_member`, `execute_cleaning_phase` /
+  `execute_global_cleaning_phase` (non-confirmed users).
+- `promotion.py` — `build_promotion_map`, `execute_promotion_phase` (role
+  promotions → default promotion).
+- `removal.py` — `execute_global_removal_phase`.
 
 **File:** `discord_bot/purge/plan.py` — `PurgePlan.from_record(record)` (typed,
 frozen view of the config snapshot), `PurgeStats` (phase counters →

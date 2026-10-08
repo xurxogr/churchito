@@ -1,16 +1,13 @@
-"""Tests for the pure helpers in discord_bot/purge/phases.py."""
+"""Tests for the pure helpers in discord_bot/purge/phases/."""
 
 from unittest.mock import MagicMock
 
 import discord
 
 from discord_bot.purge.enums import ConfigKey
-from discord_bot.purge.phases import (
-    PhaseContext,
-    _append_log,
-    _replacement_roles,
-    build_promotion_map,
-)
+from discord_bot.purge.phases import PhaseContext, build_promotion_map
+from discord_bot.purge.phases.context import append_log
+from discord_bot.purge.phases.roles import replacement_roles
 
 
 def _context(config: dict, audit_level: int) -> PhaseContext:
@@ -66,7 +63,7 @@ class TestAppendLog:
         config = {ConfigKey.EXEC_MSG_PROMOTION_DEFAULT: "Default {role}"}
         ctx = _context(config=config, audit_level=2)
 
-        _append_log(
+        append_log(
             ctx=ctx,
             min_level=2,
             key=ConfigKey.EXEC_MSG_PROMOTION_DEFAULT,
@@ -80,7 +77,7 @@ class TestAppendLog:
         """Without a configured template the default is used."""
         ctx = _context(config={}, audit_level=1)
 
-        _append_log(
+        append_log(
             ctx=ctx,
             min_level=1,
             key=ConfigKey.EXEC_MSG_CLEANING_START,
@@ -94,7 +91,7 @@ class TestAppendLog:
         """Nothing is appended when the audit level is too low."""
         ctx = _context(config={}, audit_level=1)
 
-        _append_log(ctx=ctx, min_level=2, key=ConfigKey.EXEC_MSG_CLEANING_ROLE, default="x")
+        append_log(ctx=ctx, min_level=2, key=ConfigKey.EXEC_MSG_CLEANING_ROLE, default="x")
 
         assert list(ctx.execution_logs) == []
 
@@ -151,7 +148,7 @@ class TestReplacementRoles:
         booster = _role(3, "Booster", assignable=False)
         guild, member = _guild_with([below, above, booster], [])
 
-        result = _replacement_roles(guild=guild, member=member, remove_ids=None, add_ids=[])
+        result = replacement_roles(guild=guild, member=member, remove_ids=None, add_ids=[])
 
         assert result == [above, booster]
 
@@ -162,7 +159,7 @@ class TestReplacementRoles:
         other = _role(3, "Other")
         guild, member = _guild_with([below, above, other], [])
 
-        result = _replacement_roles(guild=guild, member=member, remove_ids={1, 2}, add_ids=[])
+        result = replacement_roles(guild=guild, member=member, remove_ids={1, 2}, add_ids=[])
 
         assert result == [above, other]
 
@@ -173,7 +170,7 @@ class TestReplacementRoles:
         above = _role(3, "Above", assignable=False)
         guild, member = _guild_with([kept], [ok, above])
 
-        result = _replacement_roles(
+        result = replacement_roles(
             guild=guild, member=member, remove_ids=set(), add_ids=[2, 3, 404, 2]
         )
 

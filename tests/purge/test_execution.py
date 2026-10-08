@@ -1,4 +1,4 @@
-"""Tests for discord_bot/purge/execution.py and discord_bot/purge/phases.py."""
+"""Tests for discord_bot/purge/execution.py and discord_bot/purge/phases/."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
