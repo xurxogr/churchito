@@ -367,6 +367,24 @@ class TestCheckGuildAccess:
 
         assert result is True
 
+    async def test_inviter_who_left_the_guild_has_no_access(self, mock_bot: MagicMock) -> None:
+        """Inviting the bot is not a permanent grant: it ends when the user leaves."""
+        mock_discord_guild = MagicMock()
+        mock_discord_guild.owner_id = 0
+        mock_discord_guild.chunked = True
+        mock_discord_guild.get_member.return_value = None
+        mock_bot.get_guild.return_value = mock_discord_guild
+
+        result = await _check_guild_access(
+            access_data=self._access_data(invited_guild_ids={111222333}),
+            bot=mock_bot,
+            guild_id=111222333,
+            user_id=123456789012345678,
+            is_bot_owner=False,
+        )
+
+        assert result is False
+
     async def test_admin_role_has_access(self, mock_bot: MagicMock) -> None:
         """Test that user with admin role has access."""
         # Mock Discord guild with member that has the role

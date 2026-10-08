@@ -125,7 +125,7 @@ Authenticated dashboard view
 OAuth endpoints: `discord_bot/web/auth/oauth.py`
 - `GET /auth/login` - Initiate OAuth flow
 - `GET /auth/callback` - Handle OAuth callback
-- `GET /auth/logout` - Clear session
+- `POST /auth/logout` - Clear session (CSRF-protected)
 
 ### Web Routes
 

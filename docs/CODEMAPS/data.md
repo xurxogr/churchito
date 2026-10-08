@@ -95,7 +95,7 @@ class Guild(Base):
 **Written by:** `DiscordBot.on_guild_join` (inviter from the audit log, owner as
 fallback) and `DiscordBot._reconcile_guilds` on every `on_ready`, which inserts
 guilds joined while the bot was offline and refreshes renamed guilds without
-touching `invited_by_id`. The dashboard grants access to `invited_by_id`.
+touching `invited_by_id`. The dashboard grants access to `invited_by_id` while that user is still a member.
 
 ---
 

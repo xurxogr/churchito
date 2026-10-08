@@ -115,7 +115,7 @@ GET /dashboard (with session cookie)
 |--------|------|--------|---------|---------|
 | GET | `/auth/login` | - | 302 → Discord | Start OAuth flow |
 | GET | `/auth/callback` | code, state, error | 302 → /dashboard or /login | Handle OAuth response |
-| GET | `/auth/logout` | - | 302 → /login | Clear session |
+| POST | `/auth/logout` | csrf_token | 303 → / | Clear session (POST + CSRF so a cross-site link cannot log the user out) |
 
 ### Session Schema
 
@@ -256,7 +256,7 @@ Response:
 2. User must be:
    - Server owner, OR
    - Member of admin role(s) configured in `guild_configs` (key: `admin_roles`)
-   - User who invited the bot (if tracked)
+   - User who invited the bot (if tracked), only while they are still a member of the server
 
 Implementation:
 ```python
@@ -363,7 +363,9 @@ Key templates:
 ## Health Check Endpoint
 
 **Path:** `GET /health`
-**Auth:** None
+**Auth:** None. The full body below is only returned to loopback clients (the Docker
+healthcheck, operators on the box); any other client gets just `{"status": "ok" | "error"}`
+with the same status code, so the public endpoint does not reveal guild count or latency.
 **Response:** built by `health/status.py` from the live bot. `200` when healthy, `503` when the
 bot is closed, the gateway has been down longer than `health.gateway_timeout_minutes`, or the
 periodic health check task is not running. Without a bot attached (web-only runs) it returns

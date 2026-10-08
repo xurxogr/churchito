@@ -397,15 +397,9 @@ alembic upgrade head
 ### Health Check Endpoint
 
 **Path:** `GET /health`
-**Status Code:** 200 (always, minimal check)
-**Response:**
-```json
-{
-  "status": "ok",
-  "timestamp": "2026-04-10T12:00:00Z",
-  "version": "1.1.0"
-}
-```
+**Status Code:** 200 when healthy, 503 when the bot is closed or offline too long
+**Response:** `{"status": "ok"}` for remote clients; loopback clients (the Docker healthcheck)
+also get the bot's vitals. See `backend.md` for the full body.
 
 **Used By:** Docker health checks, load balancers
 

@@ -121,6 +121,29 @@ class TestRequireGuildAccess:
         result = await require_guild_access(request, 111222333, test_user)
         assert result == test_user
 
+    async def test_inviter_who_left_the_guild_is_denied(
+        self, simple_app: FastAPI, test_user: dict[str, Any]
+    ) -> None:
+        """Inviting the bot is not a permanent grant: it ends when the user leaves."""
+        request = MagicMock()
+        request.app = simple_app
+        simple_app.state.settings.web.owner_ids = []
+
+        mock_discord_guild = MagicMock()
+        mock_discord_guild.owner_id = 0
+        mock_discord_guild.chunked = True
+        mock_discord_guild.get_member.return_value = None
+        mock_discord_guild.fetch_member = AsyncMock()
+        simple_app.state.bot.get_guild.return_value = mock_discord_guild
+
+        self._setup_db_mock(simple_app, invited_by_id=123456789012345678)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await require_guild_access(request, 111222333, test_user)
+
+        assert exc_info.value.status_code == 403
+        mock_discord_guild.fetch_member.assert_not_awaited()
+
     async def test_guild_owner_has_access(
         self, simple_app: FastAPI, test_user: dict[str, Any]
     ) -> None:

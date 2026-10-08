@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent
 
+# Only the Docker healthcheck and operators on the box get the bot's vitals;
+# anyone else learns just whether the service is up
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -133,7 +137,7 @@ def create_app(
     # so FastAPI knows the real protocol/IP when behind a proxy
     app.add_middleware(
         ProxyHeadersMiddleware,
-        trusted_hosts=settings.web.trusted_hosts or ["127.0.0.1"],
+        trusted_hosts=settings.web.trusted_hosts,
     )
     # ContentSizeLimitMiddleware is added last to process first
     # and reject large bodies before other processing
@@ -213,8 +217,9 @@ def create_app(
         """Health check endpoint for the Docker healthcheck.
 
         Without a bot (web-only runs, tests) it only proves the server answers.
-        With one it reports the bot's vitals and answers 503 when the bot is
-        closed, has lost the gateway for too long or its self-check died.
+        With one it answers 503 when the bot is closed, has lost the gateway for
+        too long or its self-check died. The detailed vitals (guild count,
+        latency, problems) are only returned to loopback clients.
 
         Args:
             request (Request): Incoming request.
@@ -226,7 +231,11 @@ def create_app(
         if bot is None:
             return JSONResponse({"status": "ok"})
         status = build_status(bot=bot)
-        return JSONResponse(status.model_dump(), status_code=200 if status.status == "ok" else 503)
+        status_code = 200 if status.status == "ok" else 503
+        client_host = request.client.host if request.client else None
+        if client_host in LOOPBACK_HOSTS:
+            return JSONResponse(status.model_dump(), status_code=status_code)
+        return JSONResponse({"status": status.status}, status_code=status_code)
 
     logger.info("Web dashboard initialized")
     return app

@@ -147,7 +147,7 @@ class TestCreateApp:
             problems=[],
         )
         app = create_app(test_app_settings, mock_db_service, bot)
-        client = TestClient(app)
+        client = TestClient(app, client=("127.0.0.1", 50000))
 
         with patch("discord_bot.web.app.build_status", return_value=status) as build:
             response = client.get("/health")
@@ -158,6 +158,30 @@ class TestCreateApp:
         assert body["status"] == "ok"
         assert body["guilds"] == 3
         assert body["latency_ms"] == 42
+
+    def test_health_check_hides_vitals_from_remote_clients(
+        self,
+        test_app_settings: AppSettings,
+        mock_db_service: MagicMock,
+    ) -> None:
+        """The endpoint is public, so remote callers only learn whether the service is up."""
+        status = BotStatus(
+            status="ok",
+            gateway="connected",
+            disconnected_for_seconds=None,
+            latency_ms=42,
+            guilds=3,
+            health_check="running",
+            problems=[],
+        )
+        app = create_app(test_app_settings, mock_db_service, MagicMock())
+        client = TestClient(app, client=("203.0.113.7", 50000))
+
+        with patch("discord_bot.web.app.build_status", return_value=status):
+            response = client.get("/health")
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
 
     def test_health_check_fails_when_bot_is_unhealthy(
         self,
@@ -175,13 +199,13 @@ class TestCreateApp:
             problems=["bot connection closed"],
         )
         app = create_app(test_app_settings, mock_db_service, MagicMock())
-        client = TestClient(app)
+        client = TestClient(app, client=("203.0.113.7", 50000))
 
         with patch("discord_bot.web.app.build_status", return_value=status):
             response = client.get("/health")
 
         assert response.status_code == 503
-        assert response.json()["problems"] == ["bot connection closed"]
+        assert response.json() == {"status": "error"}
 
     def test_http_exception_handler(
         self,

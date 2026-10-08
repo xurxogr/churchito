@@ -113,6 +113,28 @@ def require_bot_owner(request: Request, user: dict[str, Any]) -> dict[str, Any]:
     return user
 
 
+async def resolve_member(guild: discord.Guild, user_id: int) -> discord.Member | None:
+    """Find a guild member, hitting the API only while the member cache is incomplete.
+
+    The member cache is authoritative once the guild has been chunked (members
+    intent), so a cache miss on a chunked guild means the user is not a member.
+
+    Args:
+        guild (discord.Guild): Guild to look in.
+        user_id (int): Discord user ID.
+
+    Returns:
+        discord.Member | None: The member, or None when the user is not in the guild.
+    """
+    member = guild.get_member(user_id)
+    if member is not None or guild.chunked:
+        return member
+    try:
+        return await guild.fetch_member(user_id)
+    except discord.HTTPException:
+        return None
+
+
 async def require_guild_access(
     request: Request,
     guild_id: int,
@@ -122,7 +144,7 @@ async def require_guild_access(
 
     Access is granted if the user:
     - Is the bot owner (defined in config)
-    - Is the one who invited the bot to this server
+    - Is the one who invited the bot to this server and is still a member
     - Is the server owner
     - Has one of the admin roles configured for the bot
 
@@ -173,24 +195,14 @@ async def require_guild_access(
         )
         admin_roles_config = result.scalar_one_or_none()
 
-    # 4. Check if user is the one who invited the bot
-    if invited_by_id == user_id:
-        return user
-
-    # 5. Check if user has one of the configured admin roles
-    if admin_roles_config:
-        admin_role_ids = set(admin_roles_config)
-        # The member cache is authoritative once the guild has been chunked
-        # (members intent); only fall back to the API while it is incomplete
-        member = discord_guild.get_member(user_id)
-        if member is None and not discord_guild.chunked:
-            try:
-                member = await discord_guild.fetch_member(user_id)
-            except discord.HTTPException:
-                member = None
-        if member:
-            user_role_ids = {role.id for role in member.roles}
-            if user_role_ids & admin_role_ids:
+    # 4. The inviter keeps access only while still in the server; 5. otherwise
+    # one of the configured admin roles is required. Both need the member.
+    is_inviter = invited_by_id == user_id
+    admin_role_ids = set(admin_roles_config) if admin_roles_config else set()
+    if is_inviter or admin_role_ids:
+        member = await resolve_member(guild=discord_guild, user_id=user_id)
+        if member is not None:
+            if is_inviter or {role.id for role in member.roles} & admin_role_ids:
                 return user
 
     raise HTTPException(

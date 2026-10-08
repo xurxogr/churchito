@@ -178,9 +178,12 @@ async def callback(
         return RedirectResponse(url=f"{root_path}/login?error=unknown")
 
 
-@router.get("/logout")
+@router.post("/logout")
 async def logout(request: Request) -> RedirectResponse:
     """Log out the user.
+
+    POST only (with the CSRF token) so a third-party page cannot end the session
+    with a plain link or image request.
 
     Args:
         request (Request): FastAPI request
@@ -190,4 +193,4 @@ async def logout(request: Request) -> RedirectResponse:
     """
     root_path = request.scope.get("root_path", "")
     request.session.clear()
-    return RedirectResponse(url=f"{root_path}/")
+    return RedirectResponse(url=f"{root_path}/", status_code=303)

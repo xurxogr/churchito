@@ -86,10 +86,16 @@ class TestLogout:
 
     def test_logout_clears_session(self, oauth_client: TestClient) -> None:
         """Test that logout clears the session."""
+        response = oauth_client.post("/auth/logout", follow_redirects=False)
+
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+
+    def test_logout_rejects_get(self, oauth_client: TestClient) -> None:
+        """A plain link or image request from another site must not end the session."""
         response = oauth_client.get("/auth/logout", follow_redirects=False)
 
-        assert response.status_code == 307
-        assert response.headers["location"] == "/"
+        assert response.status_code == 405
 
 
 class TestCallbackStateValidation:

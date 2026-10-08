@@ -18,7 +18,10 @@
         {% if user %}
         <div class="nav-user">
             <span class="username">{{ user.username }}</span>
-            <a href="{{ root_path }}/auth/logout" class="btn btn-secondary">{{ _('ui.nav.logout', lang) }}</a>
+            <form method="post" action="{{ root_path }}/auth/logout" class="nav-logout">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-secondary">{{ _('ui.nav.logout', lang) }}</button>
+            </form>
         </div>
         {% endif %}
     </nav>

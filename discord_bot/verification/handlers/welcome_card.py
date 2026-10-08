@@ -48,7 +48,9 @@ NAME_SOURCE_USERNAME = "username"
 
 # Safety limits (template images are fetched from an admin-supplied URL)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-MAX_IMAGE_PIXELS = 6000 * 6000
+# 16 Mpx decodes to 64 MB of RGBA; far above any sensible card and well below
+# what a hostile template could make the worker thread allocate at 6000x6000
+MAX_IMAGE_PIXELS = 4000 * 4000
 
 # Rendering bounds
 MAX_NAME_LENGTH = 100

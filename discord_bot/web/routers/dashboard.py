@@ -3,7 +3,6 @@
 import logging
 from typing import Any
 
-import discord
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -12,7 +11,7 @@ from sqlalchemy import select
 
 from discord_bot.common.models import Guild, GuildConfig
 from discord_bot.i18n import get_i18n_service
-from discord_bot.web.dependencies import CurrentUser, DbSession, RequireAuth
+from discord_bot.web.dependencies import CurrentUser, DbSession, RequireAuth, resolve_member
 from discord_bot.web.middleware import get_csrf_token
 
 logger = logging.getLogger(__name__)
@@ -208,27 +207,17 @@ async def _check_guild_access(
     if discord_guild.owner_id == user_id:
         return True
 
-    # Users who invited the bot have access
-    if guild_id in access_data.invited_guild_ids:
-        return True
+    # The inviter keeps access only while still in the server; otherwise one
+    # of the configured admin roles is required. Both need the member.
+    is_inviter = guild_id in access_data.invited_guild_ids
+    admin_role_ids = access_data.admin_role_ids.get(guild_id, set())
+    if not is_inviter and not admin_role_ids:
+        return False
 
-    # Check if user has one of the configured admin roles
-    admin_role_ids = access_data.admin_role_ids.get(guild_id)
-    if admin_role_ids:
-        # The member cache is authoritative once the guild has been chunked
-        # (members intent); only fall back to the API while it is incomplete
-        member = discord_guild.get_member(user_id)
-        if member is None and not discord_guild.chunked:
-            try:
-                member = await discord_guild.fetch_member(user_id)
-            except discord.HTTPException:
-                member = None
-        if member:
-            user_role_ids = {role.id for role in member.roles}
-            if user_role_ids & admin_role_ids:
-                return True
-
-    return False
+    member = await resolve_member(guild=discord_guild, user_id=user_id)
+    if member is None:
+        return False
+    return is_inviter or bool({role.id for role in member.roles} & admin_role_ids)
 
 
 @router.get("/dashboard", response_class=HTMLResponse)

@@ -77,10 +77,10 @@ class WebSettings(BaseModel):
     trusted_hosts: list[str] = Field(
         description=(
             "Trusted hosts for proxy headers (X-Forwarded-For, X-Forwarded-Proto). "
-            "Use ['*'] if there's a reverse proxy in front that sanitizes these headers. "
-            "Defaults to ['127.0.0.1'] if not configured."
+            "List the reverse proxy's address so only it can set them; '*' trusts every "
+            "client and lets anyone forge their IP (bypassing rate limits)."
         ),
-        default_factory=list,
+        default_factory=lambda: ["127.0.0.1"],
     )
     rate_limit_enabled: bool = Field(
         description=(
@@ -179,7 +179,7 @@ class WebSettings(BaseModel):
                 "owner_ids": [123456789012345678],
                 "https_only": True,
                 "session_max_age": 7200,
-                "trusted_hosts": ["*"],
+                "trusted_hosts": ["127.0.0.1"],
                 "rate_limit_enabled": False,
             }
         },

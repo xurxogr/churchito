@@ -73,6 +73,8 @@ class TestWebSettings:
         assert settings.host == "0.0.0.0"
         assert settings.port == 8000
         assert settings.owner_ids == []
+        # Only a proxy on the same box may set X-Forwarded-* by default
+        assert settings.trusted_hosts == ["127.0.0.1"]
 
     def test_valid_owner_ids(self) -> None:
         """Test that valid owner_ids are accepted."""
