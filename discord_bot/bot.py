@@ -508,8 +508,10 @@ class DiscordBot(commands.Bot):
                 except asyncio.CancelledError:
                     pass
 
-        # Emit shutdown event
+        # Emit shutdown event and let async handlers finish before the
+        # database goes away under them
         self.event_bus.emit(EventType.BOT_SHUTDOWN, {})
+        await self.event_bus.drain()
 
         # Close database
         await self.database.close()
