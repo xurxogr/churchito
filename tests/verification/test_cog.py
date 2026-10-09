@@ -5155,8 +5155,8 @@ class TestCogLifecycle:
         await cog.cog_load()
 
         assert mock_discord_bot.event_bus.subscribe.call_args_list == [
-            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_changed),
-            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_changed),
+            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_started),
+            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_ended),
         ]
 
     async def test_cog_unload_unsubscribes_from_war_events(
@@ -5169,21 +5169,32 @@ class TestCogLifecycle:
             await cog.cog_unload()
 
         assert mock_discord_bot.event_bus.unsubscribe.call_args_list == [
-            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_changed),
-            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_changed),
+            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_started),
+            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_ended),
         ]
 
-    async def test_on_war_changed_delegates_to_war_sync(self, mock_discord_bot: MagicMock) -> None:
-        """Test that the bound handler forwards the payload to the sync module."""
+    @pytest.mark.parametrize(
+        ("handler_name", "enabled"), [("_on_war_started", True), ("_on_war_ended", False)]
+    )
+    async def test_war_handlers_sync_api_and_follow_state(
+        self, mock_discord_bot: MagicMock, handler_name: str, enabled: bool
+    ) -> None:
+        """Test that each bound handler syncs the API and follows the war state."""
         cog = VerificationCog(mock_discord_bot)
         payload = {"guild_id": 1, "name": "War 1"}
 
-        with patch(
-            "discord_bot.verification.cog.war_sync.on_war_changed", new_callable=AsyncMock
-        ) as handler:
-            await cog._on_war_changed(payload)
+        with (
+            patch(
+                "discord_bot.verification.cog.war_sync.on_war_changed", new_callable=AsyncMock
+            ) as sync,
+            patch(
+                "discord_bot.verification.cog.war_state.follow_war_state", new_callable=AsyncMock
+            ) as follow,
+        ):
+            await getattr(cog, handler_name)(payload)
 
-        handler.assert_awaited_once_with(cog=cog, data=payload)
+        sync.assert_awaited_once_with(cog=cog, data=payload)
+        follow.assert_awaited_once_with(cog=cog, data=payload, enabled=enabled)
 
     async def test_cog_unload_stops_health_check(self, mock_discord_bot: MagicMock) -> None:
         """Test that cog_unload stops health check."""

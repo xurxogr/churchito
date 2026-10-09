@@ -415,6 +415,10 @@
           "name": "Verification enabled",
           "description": "Enable or disable the verification system"
         },
+        "follow_war_state": {
+          "name": "Follow war commands",
+          "description": "Turn verification on when a war starts and off when it ends, following the war start and end commands"
+        },
         "blocking_roles": {
           "name": "Roles that block verification",
           "description": "Users with any of these roles will not be able to start verification. Use to prevent already verified users from verifying again."

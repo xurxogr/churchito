@@ -8,6 +8,7 @@ class ConfigKey(StrEnum):
 
     # General configuration
     VERIFICATION_ENABLED = "verification_enabled"
+    FOLLOW_WAR_STATE = "follow_war_state"
     VERIFICATION_CHANNEL = "verification_channel"
     MOD_NOTIFICATION_CHANNEL = "mod_notification_channel"
     HEALTH_CHECK_INTERVAL = "health_check_interval"

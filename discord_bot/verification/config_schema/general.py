@@ -14,6 +14,17 @@ OPTIONS: list[ConfigOption] = [
         group="Options",
     ),
     ConfigOption(
+        key=ConfigKey.FOLLOW_WAR_STATE,
+        name="Follow war commands",
+        description=(
+            "Turn verification on when a war starts and off when it ends, "
+            "following the war start and end commands"
+        ),
+        option_type=ConfigOptionType.BOOLEAN,
+        default=False,
+        group="Options",
+    ),
+    ConfigOption(
         key=ConfigKey.BLOCKING_ROLES,
         name="Roles that block verification",
         description=(

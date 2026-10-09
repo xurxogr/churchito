@@ -415,6 +415,10 @@
           "name": "Verificación habilitada",
           "description": "Habilitar o deshabilitar el sistema de verificación"
         },
+        "follow_war_state": {
+          "name": "Seguir los comandos de guerra",
+          "description": "Activa la verificación cuando empieza una guerra y la desactiva cuando termina, siguiendo los comandos de inicio y fin de guerra"
+        },
         "blocking_roles": {
           "name": "Roles que bloquean verificación",
           "description": "Los usuarios con alguno de estos roles no podrán iniciar verificación. Usa para evitar que usuarios ya verificados verifiquen de nuevo."
