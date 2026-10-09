@@ -5,6 +5,7 @@ from typing import Any, NamedTuple
 
 import discord
 
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import utc_timestamp
 from discord_bot.verification.auto_processor import is_steam_profile_required
@@ -128,7 +129,7 @@ async def _send_instructions(
         expires=calculate_expires_timestamp(
             created_at=request.created_at, timeout_minutes=timeout_minutes
         ),
-        expected_faction=config.get(ConfigKey.VERIFICATION_FACTION) or "",
+        expected_faction=Faction.display_name_of(config.get(ConfigKey.VERIFICATION_FACTION)),
         expected_shard=config.get(ConfigKey.VERIFICATION_SHARD) or "",
     )
     try:

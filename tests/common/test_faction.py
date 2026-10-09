@@ -63,3 +63,20 @@ class TestFaction:
     def test_from_api_value_returns_none_for_unknown(self, text: str | None) -> None:
         """Anything else is not a faction."""
         assert Faction.from_api_value(text) is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("colonial", "Colonial"),
+            ("wardens", "Warden"),
+            ("pagans", "Pagans"),
+            ("Something else", "Something else"),
+            ("", ""),
+            (None, ""),
+        ],
+    )
+    def test_display_name_of_prettifies_known_factions(
+        self, text: str | None, expected: str
+    ) -> None:
+        """Known spellings show the display name; anything else is shown as stored."""
+        assert Faction.display_name_of(text) == expected

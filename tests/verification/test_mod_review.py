@@ -224,4 +224,4 @@ class TestBuildRejectionMessages:
             config=config, failures={RejectType.WRONG_SHARD, RejectType.WRONG_FACTION}
         )
 
-        assert messages == ["Faction colonial", "Shard ABLE"]
+        assert messages == ["Faction Colonial", "Shard ABLE"]

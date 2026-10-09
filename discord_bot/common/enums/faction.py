@@ -48,6 +48,19 @@ class Faction(StrEnum):
         return GAME_FACTIONS[game]
 
     @classmethod
+    def display_name_of(cls, text: str | None) -> str:
+        """Name to show in messages for a stored faction.
+
+        Args:
+            text (str | None): Faction as the API returned it or as the config stored it.
+
+        Returns:
+            str: The display name when the text is a known faction, else the text as is.
+        """
+        faction = cls.from_api_value(text)
+        return faction.value if faction else text or ""
+
+    @classmethod
     def from_api_value(cls, text: str | None) -> Faction | None:
         """Parse an API or config spelling, tolerating case, spaces and legacy values.
 

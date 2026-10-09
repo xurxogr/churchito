@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 import discord
 from pydantic import BaseModel, ConfigDict
 
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.utils import utc_timestamp
 from discord_bot.verification.auto_processor import (
     get_auto_rejectable_failures,
@@ -192,7 +193,9 @@ def build_rejection_messages(config: dict[str, Any], failures: set[RejectType]) 
     """
     placeholders: dict[RejectType, dict[str, Any]] = {
         RejectType.WRONG_SHARD: {"shard": config.get(ConfigKey.VERIFICATION_SHARD, "")},
-        RejectType.WRONG_FACTION: {"faction": config.get(ConfigKey.VERIFICATION_FACTION, "")},
+        RejectType.WRONG_FACTION: {
+            "faction": Faction.display_name_of(config.get(ConfigKey.VERIFICATION_FACTION))
+        },
     }
     return [
         get_rejection_message(

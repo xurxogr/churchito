@@ -802,7 +802,7 @@ class TestShowRejectionSelect:
             call_kwargs = interaction.response.send_message.call_args[1]
             view = call_kwargs["view"]
             option_labels = [option.label for option in view.children[0].options]
-            assert "Wrong faction, must be colonial" in option_labels
+            assert "Wrong faction, must be Colonial" in option_labels
             assert not any("{faction}" in label for label in option_labels)
 
     async def test_faction_placeholder_skipped_when_no_faction_configured(

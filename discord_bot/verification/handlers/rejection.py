@@ -5,6 +5,7 @@ from typing import Any
 
 import discord
 
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.utils import has_any_role
 from discord_bot.verification.cog_protocol import VerificationCogHandlers
 from discord_bot.verification.enums import ConfigKey, VerificationType
@@ -51,7 +52,7 @@ def _rejection_reason(config: dict[str, Any], key: ConfigKey) -> str | None:
         expected_shard = config.get(ConfigKey.VERIFICATION_SHARD) or ""
         return reason.replace("{shard}", expected_shard) if expected_shard else None
     if key == ConfigKey.REJECT_WRONG_FACTION:
-        expected_faction = config.get(ConfigKey.VERIFICATION_FACTION) or ""
+        expected_faction = Faction.display_name_of(config.get(ConfigKey.VERIFICATION_FACTION))
         return reason.replace("{faction}", expected_faction) if expected_faction else None
     return reason
 
