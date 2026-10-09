@@ -1,0 +1,434 @@
+"""Activity cog: counts the time members spend in tracked voice channels during a war.
+
+The cog remembers one open session per member in memory and keeps the
+database in step: a session opens when a member starts counting in a tagged
+channel, closes when they stop, and every open session is flushed on a
+fixed interval so hours are visible before the member leaves. Wars are
+followed through the ``WAR_STARTED`` / ``WAR_ENDED`` events.
+"""
+
+import logging
+from datetime import UTC, datetime
+from typing import Any, override
+
+import discord
+from discord.ext import commands, tasks
+
+from discord_bot.activity import tracking
+from discord_bot.activity.config import (
+    ACTIVITY_CONFIG_SCHEMA,
+    COG_NAME,
+    FLUSH_INTERVAL_MINUTES,
+    ConfigKey,
+)
+from discord_bot.activity.service import ActivityService
+from discord_bot.activity.tracking import OpenSession, Placement
+from discord_bot.bot import DiscordBot
+from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.services.cog_config_cache import CogConfigCache
+from discord_bot.common.services.config_schema_service import get_config_schema_service
+from discord_bot.common.utils import KeyedLocks
+from discord_bot.wars.service import WarService
+
+logger = logging.getLogger(__name__)
+
+# Config keys whose change re-evaluates who is counting in the guild
+TRACKING_KEYS = frozenset({ConfigKey.TRACKED_CHANNELS, ConfigKey.COUNT_MUTED})
+
+
+class ActivityCog(commands.Cog):
+    """Cog that tracks voice presence per war."""
+
+    def __init__(self, bot: DiscordBot) -> None:
+        """Initialize the activity cog.
+
+        Args:
+            bot (DiscordBot): Bot instance
+        """
+        self.bot = bot
+        self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
+        # Active war per guild, kept current by the war events
+        self._war_ids: dict[int, int] = {}
+        # Open sessions: {guild_id: {user_id: OpenSession}}
+        self._open: dict[int, dict[int, OpenSession]] = {}
+        # One lock per guild so a voice event, a war event and a config
+        # change never interleave their open/close pairs
+        self._guild_locks = KeyedLocks()
+        self._flush_started = False
+        self._recovered = False
+
+    def get_locked_options(self) -> dict[str, dict[str, Any]]:
+        """Get options locked by deployment configuration.
+
+        Returns:
+            dict[str, dict[str, Any]]: Map of key -> {locked, reason}
+        """
+        return {}
+
+    # ===== LIFECYCLE =====
+
+    @override
+    async def cog_load(self) -> None:
+        """Subscribe to war events and start tracking if the bot is already ready."""
+        self.bot.event_bus.subscribe(event_type=EventType.WAR_STARTED, handler=self._on_war_started)
+        self.bot.event_bus.subscribe(event_type=EventType.WAR_ENDED, handler=self._on_war_ended)
+        if not self._flush_started:
+            self.flush_loop.start()
+            self._flush_started = True
+        if self.bot.is_ready():
+            await self._start()
+
+    @override
+    async def cog_unload(self) -> None:
+        """Close every open session and stop following wars."""
+        self.bot.event_bus.unsubscribe(
+            event_type=EventType.WAR_STARTED, handler=self._on_war_started
+        )
+        self.bot.event_bus.unsubscribe(event_type=EventType.WAR_ENDED, handler=self._on_war_ended)
+        if self._flush_started:
+            self.flush_loop.cancel()
+            self._flush_started = False
+        await self._close_everything()
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Recover state once the guilds are available."""
+        await self._start()
+
+    async def _start(self) -> None:
+        """Close sessions left open by a crash, then count whoever is already in voice."""
+        if not self._recovered:
+            self._recovered = True
+            async with self.bot.database.session() as session:
+                stale = await ActivityService(session).close_stale_sessions()
+                await session.commit()
+            if stale:
+                logger.info(f"Activity: closed {stale} session(s) left open by a previous run")
+        for guild in self.bot.guilds:
+            try:
+                await self._resync_guild(guild)
+            except Exception as e:
+                logger.error(f"[{guild.name}] Error starting activity tracking: {e}")
+
+    async def _close_everything(self) -> None:
+        """Close every open session of every guild (shutdown)."""
+        now = datetime.now(UTC)
+        async with self.bot.database.session() as session:
+            closed = await ActivityService(session).close_all_open_sessions(now)
+            await session.commit()
+        self._open.clear()
+        if closed:
+            logger.info(f"Activity: closed {closed} open session(s) on shutdown")
+
+    # ===== CONFIG HELPERS =====
+
+    async def _is_cog_enabled(self, guild_id: int) -> bool:
+        """Check if the cog is enabled for a guild (cached).
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            bool: True if the cog is enabled
+        """
+        return (await self._config_cache.get(guild_id)).enabled
+
+    async def _get_config(self, guild_id: int) -> dict[str, Any]:
+        """Get all cog configuration for a guild (cached).
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            dict[str, Any]: Cog configuration
+        """
+        return (await self._config_cache.get(guild_id)).config
+
+    async def _active_war_id(self, guild_id: int) -> int | None:
+        """Active war of a guild, reading the database the first time.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            int | None: War ID, or None without an active war
+        """
+        if guild_id in self._war_ids:
+            return self._war_ids[guild_id]
+        async with self.bot.database.session() as session:
+            war = await WarService(session).get_active_war(guild_id)
+        if war is None:
+            return None
+        self._war_ids[guild_id] = war.id
+        return war.id
+
+    # ===== VOICE EVENTS =====
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState
+    ) -> None:
+        """Open, close or move the member's session after a voice change.
+
+        Args:
+            member (discord.Member): Member whose voice state changed
+            before (discord.VoiceState): Previous state
+            after (discord.VoiceState): Current state
+        """
+        if member.bot:
+            return
+        guild = member.guild
+        if not await self._is_cog_enabled(guild.id):
+            return
+        war_id = await self._active_war_id(guild.id)
+        if war_id is None:
+            return
+        config = await self._get_config(guild.id)
+        tags = tracking.tracked_tags(config)
+        if not tracking.is_in_tracked_channel(before, tags) and not tracking.is_in_tracked_channel(
+            after, tags
+        ):
+            return
+        placement = tracking.placement_for(
+            voice=after, tags=tags, count_muted=bool(config.get(ConfigKey.COUNT_MUTED))
+        )
+        async with self._guild_locks.acquire(guild.id):
+            async with self.bot.database.session() as session:
+                service = ActivityService(session)
+                await self._apply_placement(
+                    service=service,
+                    guild=guild,
+                    war_id=war_id,
+                    user_id=member.id,
+                    placement=placement,
+                    participant=tracking.is_in_tracked_channel(after, tags),
+                )
+                await session.commit()
+
+    async def _apply_placement(
+        self,
+        *,
+        service: ActivityService,
+        guild: discord.Guild,
+        war_id: int,
+        user_id: int,
+        placement: Placement | None,
+        participant: bool,
+    ) -> None:
+        """Bring the member's open session in line with where they count now.
+
+        Args:
+            service (ActivityService): Service bound to the caller's transaction
+            guild (discord.Guild): Guild of the member
+            war_id (int): Active war
+            user_id (int): Member
+            placement (Placement | None): Channel and tag to count under, or None
+            participant (bool): Whether the member sits in a tracked channel (muted or not)
+        """
+        now = datetime.now(UTC)
+        if participant:
+            await service.register_participant(war_id=war_id, user_id=user_id, now=now)
+        open_sessions = self._open.setdefault(guild.id, {})
+        current = open_sessions.get(user_id)
+        if tracking.matches(current, placement):
+            return
+        if current is not None:
+            await service.close_session(session_id=current.session_id, ended_at=now)
+            del open_sessions[user_id]
+            logger.debug(f"[{guild.name}] Activity: session closed for {user_id} ({current.tag})")
+        if placement is not None:
+            opened = await service.open_session(
+                war_id=war_id,
+                user_id=user_id,
+                tag=placement.tag,
+                channel_id=placement.channel_id,
+                channel_name=placement.channel_name,
+                started_at=now,
+            )
+            open_sessions[user_id] = OpenSession(
+                session_id=opened.id, channel_id=placement.channel_id, tag=placement.tag
+            )
+            logger.debug(f"[{guild.name}] Activity: session opened for {user_id} ({placement.tag})")
+
+    # ===== GUILD RESYNC =====
+
+    async def _resync_guild(self, guild: discord.Guild) -> None:
+        """Re-evaluate everyone in the guild's voice channels against the config.
+
+        Used at startup, when a war starts and when the tracking configuration
+        or the enabled flag changes. Members no longer counting get their
+        session closed; members now counting get one opened.
+
+        Args:
+            guild (discord.Guild): Guild to re-evaluate
+        """
+        async with self._guild_locks.acquire(guild.id):
+            enabled = await self._is_cog_enabled(guild.id)
+            war_id = await self._active_war_id(guild.id) if enabled else None
+            if war_id is None:
+                await self._close_guild_sessions(guild)
+                return
+            config = await self._get_config(guild.id)
+            tags = tracking.tracked_tags(config)
+            count_muted = bool(config.get(ConfigKey.COUNT_MUTED))
+            present: dict[int, tuple[Placement | None, bool]] = {}
+            for channel in guild.voice_channels:
+                if channel.id not in tags:
+                    continue
+                for member in channel.members:
+                    if member.bot or member.voice is None:
+                        continue
+                    placement = tracking.placement_for(
+                        voice=member.voice, tags=tags, count_muted=count_muted
+                    )
+                    present[member.id] = (placement, True)
+            for user_id in list(self._open.get(guild.id, {})):
+                present.setdefault(user_id, (None, False))
+            async with self.bot.database.session() as session:
+                service = ActivityService(session)
+                for user_id, (placement, participant) in present.items():
+                    await self._apply_placement(
+                        service=service,
+                        guild=guild,
+                        war_id=war_id,
+                        user_id=user_id,
+                        placement=placement,
+                        participant=participant,
+                    )
+                await session.commit()
+            counting = sum(1 for placement, _ in present.values() if placement is not None)
+            logger.info(f"[{guild.name}] Activity: {counting} member(s) counting in voice")
+
+    async def _close_guild_sessions(self, guild: discord.Guild) -> None:
+        """Close every session the cog keeps open for a guild.
+
+        Args:
+            guild (discord.Guild): Guild whose sessions end
+        """
+        open_sessions = self._open.pop(guild.id, {})
+        if not open_sessions:
+            return
+        now = datetime.now(UTC)
+        async with self.bot.database.session() as session:
+            service = ActivityService(session)
+            for open_session in open_sessions.values():
+                await service.close_session(session_id=open_session.session_id, ended_at=now)
+            await session.commit()
+        logger.info(f"[{guild.name}] Activity: {len(open_sessions)} session(s) closed")
+
+    # ===== WAR EVENTS =====
+
+    async def _on_war_started(self, data: dict[str, Any]) -> None:
+        """Start counting in the guild whose war just started.
+
+        Args:
+            data (dict[str, Any]): Event payload emitted by the wars cog
+        """
+        guild = self.bot.get_guild(data.get("guild_id", 0))
+        if guild is None:
+            return
+        self._war_ids[guild.id] = int(data["war_id"])
+        await self._resync_guild(guild)
+
+    async def _on_war_ended(self, data: dict[str, Any]) -> None:
+        """Close every session of the war that just ended.
+
+        Sessions are closed by war in the database (not only the ones kept in
+        memory) so nothing stays open for a finished war.
+
+        Args:
+            data (dict[str, Any]): Event payload emitted by the wars cog
+        """
+        guild_id = int(data.get("guild_id", 0))
+        war_id = int(data["war_id"])
+        async with self._guild_locks.acquire(guild_id):
+            self._war_ids.pop(guild_id, None)
+            self._open.pop(guild_id, None)
+            async with self.bot.database.session() as session:
+                closed = await ActivityService(session).close_open_sessions(
+                    war_id=war_id, ended_at=datetime.now(UTC)
+                )
+                await session.commit()
+        logger.info(f"Activity: war '{data.get('name')}' ended, {closed} session(s) closed")
+
+    # ===== PERIODIC FLUSH =====
+
+    @tasks.loop(minutes=FLUSH_INTERVAL_MINUTES)
+    async def flush_loop(self) -> None:
+        """Persist the running duration of every open session."""
+        await self._flush_all()
+
+    @flush_loop.before_loop
+    async def before_flush(self) -> None:
+        """Wait for the bot to be ready before the first flush."""
+        await self.bot.wait_until_ready()
+
+    async def _flush_all(self) -> None:
+        """Refresh the minutes of the open sessions of every guild with a war."""
+        now = datetime.now(UTC)
+        for guild_id, war_id in list(self._war_ids.items()):
+            if not self._open.get(guild_id):
+                continue
+            try:
+                async with self.bot.database.session() as session:
+                    await ActivityService(session).flush_open_sessions(war_id=war_id, now=now)
+                    await session.commit()
+            except Exception as e:
+                logger.error(f"Activity: error flushing sessions of guild {guild_id}: {e}")
+
+    # ===== CONFIG CHANGE CALLBACKS =====
+
+    @commands.Cog.listener()
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        """Drop the guild's state when the bot leaves it.
+
+        Args:
+            guild (discord.Guild): Guild the bot left
+        """
+        async with self._guild_locks.acquire(guild.id):
+            await self._close_guild_sessions(guild)
+        self._war_ids.pop(guild.id, None)
+        self._config_cache.invalidate(guild.id)
+
+    async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
+        """Start or stop counting when the cog is enabled or disabled.
+
+        Args:
+            guild (discord.Guild): Guild where the state changed
+            enabled (bool): True if enabled, False if disabled
+        """
+        self._config_cache.invalidate(guild.id)
+        logger.info(f"[{guild.name}] Activity {'enabled' if enabled else 'disabled'}")
+        await self._resync_guild(guild)
+
+    async def on_config_changed(self, guild: discord.Guild, keys: list[str]) -> None:
+        """Re-evaluate who counts when the tracking options change.
+
+        Args:
+            guild (discord.Guild): Guild where config changed
+            keys (list[str]): Configuration keys that changed
+        """
+        self._config_cache.invalidate(guild.id)
+        if set(keys) & TRACKING_KEYS:
+            await self._resync_guild(guild)
+
+
+async def setup(bot: DiscordBot) -> None:
+    """Load the activity cog.
+
+    Args:
+        bot (DiscordBot): Bot instance
+    """
+    get_config_schema_service().register_schema(ACTIVITY_CONFIG_SCHEMA)
+    await bot.add_cog(ActivityCog(bot))
+    logger.info("ActivityCog loaded")
+
+
+async def teardown(bot: DiscordBot) -> None:
+    """Unload the activity cog.
+
+    Args:
+        bot (DiscordBot): Bot instance
+    """
+    get_config_schema_service().unregister_schema(COG_NAME)
+    logger.info("ActivityCog unloaded")

@@ -274,6 +274,23 @@
         }
       }
     },
+    "activity": {
+      "display_name": "Activity",
+      "description": "Count the time members spend in voice channels during the active war",
+      "groups": {
+        "Tracking": "Tracking"
+      },
+      "options": {
+        "tracked_channels": {
+          "name": "Tracked voice channels",
+          "description": "Voice channels whose presence counts, each with a tag (for example 'front' and 'logistics'). Time is stored per tag, so later rules can require hours of one tag only. Channels not listed do not count."
+        },
+        "count_muted": {
+          "name": "Count muted members",
+          "description": "Keep counting a member who is muted (by themselves or by the server) but still hears. When off, the count pauses while they are muted and resumes when they unmute. A deafened member never counts, whatever this option says."
+        }
+      }
+    },
     "derived_roles": {
       "display_name": "Derived Roles",
       "description": "Automatic role dependencies: grant, require, or forbid roles based on other roles",

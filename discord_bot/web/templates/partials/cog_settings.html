@@ -584,6 +584,13 @@
                                     <option value="{{ ch.id }}" {% if row[col.key]|string == ch.id|string %}selected{% endif %}>#{{ ch.name }}</option>
                                     {% endfor %}
                                 </select>
+                                {% elif col.type == 'voice_channel' %}
+                                <select class="select select-sm" data-col="{{ col.key }}" onchange="trackTableChange('{{ option.key }}')">
+                                    <option value="">-- Select --</option>
+                                    {% for ch in voice_channels %}
+                                    <option value="{{ ch.id }}" {% if row[col.key]|string == ch.id|string %}selected{% endif %}>🔊 {{ ch.name }}</option>
+                                    {% endfor %}
+                                </select>
                                 {% elif col.type == 'choice' %}
                                 <select class="select select-sm" data-col="{{ col.key }}" onchange="trackTableChange('{{ option.key }}')">
                                     {% for label, val in col.choices %}
@@ -617,6 +624,7 @@
                     window.tableRoles = {{ roles | tojson }};
                     window.tableAssignableRoles = {{ assignable_roles | tojson }};
                     window.tableChannels = {{ channels | tojson }};
+                    window.tableVoiceChannels = {{ voice_channels | tojson }};
                 </script>
             </div>
 
@@ -1108,7 +1116,7 @@ function getTableData(optionKey) {
                 rowData[col.key] = el.checked;
             } else if (col.type === 'integer') {
                 rowData[col.key] = el.value ? parseInt(el.value, 10) : null;
-            } else if (col.type === 'role' || col.type === 'channel') {
+            } else if (col.type === 'role' || col.type === 'channel' || col.type === 'voice_channel') {
                 rowData[col.key] = el.value || null;
             } else {
                 rowData[col.key] = el.value || '';
@@ -1284,6 +1292,7 @@ function addTableRow(optionKey) {
     const roles = window.tableRoles || [];
     const assignableRoles = window.tableAssignableRoles || [];
     const channels = window.tableChannels || [];
+    const voiceChannels = window.tableVoiceChannels || [];
 
     const tr = document.createElement('tr');
     tr.setAttribute('data-row-index', tbody.children.length);
@@ -1313,6 +1322,14 @@ function addTableRow(optionKey) {
             select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
             select.innerHTML = '<option value="">-- Select --</option>' +
                 channels.map(c => `<option value="${escapeHtml(c.id)}">#${escapeHtml(c.name)}</option>`).join('');
+            td.appendChild(select);
+        } else if (col.type === 'voice_channel') {
+            const select = document.createElement('select');
+            select.className = 'select select-sm';
+            select.setAttribute('data-col', col.key);
+            select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
+            select.innerHTML = '<option value="">-- Select --</option>' +
+                voiceChannels.map(c => `<option value="${escapeHtml(c.id)}">🔊 ${escapeHtml(c.name)}</option>`).join('');
             td.appendChild(select);
         } else if (col.type === 'choice' && col.choices) {
             const select = document.createElement('select');

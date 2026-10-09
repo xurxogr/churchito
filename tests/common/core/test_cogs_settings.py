@@ -25,6 +25,7 @@ class TestCogsSettings:
             roles=False,
             derived_roles=False,
             wars=False,
+            activity=False,
         )
 
         assert settings.enabled_extensions() == ("discord_bot.stockpile.cog",)

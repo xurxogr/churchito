@@ -42,8 +42,10 @@ class ConfigOption(BaseModel):
     columns: list[dict[str, Any]] | None = Field(
         default=None,
         description=(
-            "Column definition for TABLE (key, name, type, required, etc.); role columns "
-            "accept ``manageable_only`` with the same meaning as the option-level flag"
+            "Column definition for TABLE (key, name, type, required, etc.). Types: string, "
+            "textarea, integer, boolean, choice, role, channel (text) and voice_channel; "
+            "role columns accept ``manageable_only`` with the same meaning as the "
+            "option-level flag"
         ),
     )
     manageable_only: bool = Field(

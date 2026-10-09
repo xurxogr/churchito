@@ -16,6 +16,7 @@ from discord_bot.web.views.cog_settings import (
     list_assignable_roles,
     list_selectable_roles,
     list_sendable_channels,
+    list_voice_channels,
     resolve_display_value,
     to_template_value,
     translate_choices,
@@ -110,6 +111,20 @@ class TestGuildLists:
         result = list_sendable_channels(guild=_guild(channels, []), bot_member=None)
 
         assert [c["id"] for c in result] == ["1"]
+
+    def test_voice_channels_sorted_without_permission_filter(self) -> None:
+        """Every voice channel is listed, sorted by category then name."""
+        guild = _guild([], [])
+        guild.voice_channels = [
+            _channel(3, "zeta", "B", False),
+            _channel(1, "alpha", "B", True),
+            _channel(4, "lobby", None, False),
+        ]
+
+        result = list_voice_channels(guild=guild)
+
+        assert [c["id"] for c in result] == ["4", "1", "3"]
+        assert result[1] == {"id": "1", "name": "alpha", "category": "B"}
 
     def test_assignable_roles_excludes_everyone_and_higher_roles(self) -> None:
         """@everyone and roles at or above the bot's top role are excluded; sorted by name."""

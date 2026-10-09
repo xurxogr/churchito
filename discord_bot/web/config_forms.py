@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 # Bound the JSON payloads of table/embed options to prevent DoS
 MAX_JSON_SIZE = 100_000  # 100KB
+# Table column types whose cells hold Discord IDs (submitted as strings)
+ID_COLUMN_TYPES = frozenset({"role", "channel", "voice_channel"})
 
 # Option types whose empty string is a valid value (clears or selects the empty option)
 _PRESERVE_EMPTY_TYPES = frozenset(
@@ -139,7 +141,7 @@ def _convert_table(*, value: str, option: ConfigOption | None) -> list[Any]:
         return data
 
     valid_keys = {col["key"] for col in option.columns}
-    int_columns = {col["key"] for col in option.columns if col.get("type") in ("role", "channel")}
+    int_columns = {col["key"] for col in option.columns if col.get("type") in ID_COLUMN_TYPES}
     return [
         _clean_table_row(row=row, valid_keys=valid_keys, int_columns=int_columns)
         for row in data

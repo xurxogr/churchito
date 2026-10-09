@@ -1,0 +1,631 @@
+"""Tests for ActivityCog: voice events, war events, resync, flush and lifecycle."""
+
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+import pytest
+
+from discord_bot.activity.cog import ActivityCog, setup, teardown
+from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, ConfigKey
+from discord_bot.activity.service import ActivityService
+from discord_bot.activity.tracking import OpenSession
+from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.services.config_schema_service import get_config_schema_service
+from discord_bot.common.services.config_service import ConfigService
+from discord_bot.common.services.database import DatabaseService
+from discord_bot.wars.service import WarService
+
+GUILD_ID = 123456789
+USER_ID = 111222333
+OTHER_USER_ID = 444555666
+FRONT_ID = 1001
+LOGI_ID = 1002
+LOBBY_ID = 1003
+
+TRACKED = [
+    {"channel": FRONT_ID, "tag": "front"},
+    {"channel": LOGI_ID, "tag": "logi"},
+]
+
+
+async def set_config(db: DatabaseService, *, enabled: bool = True, **values: Any) -> None:
+    """Enable the cog for the test guild and store the given option values."""
+    async with db.session() as session:
+        service = ConfigService(session)
+        await service.set_cog_enabled(guild_id=GUILD_ID, cog_name=COG_NAME, enabled=enabled)
+        if values:
+            saved, errors = await service.set_values(
+                guild_id=GUILD_ID, cog_name=COG_NAME, values=values
+            )
+            assert not errors, errors
+            assert set(saved) == set(values)
+        await session.commit()
+
+
+async def start_war(db: DatabaseService, *, number: int = 1) -> int:
+    """Create an active war for the test guild and return its ID."""
+    async with db.session() as session:
+        result = await WarService(session).start_war(
+            guild_id=GUILD_ID, number=number, started_by=USER_ID
+        )
+        await session.commit()
+        return result.war.id
+
+
+async def sessions_of(db: DatabaseService, war_id: int) -> list[dict[str, Any]]:
+    """Plain view of the sessions of a war."""
+    async with db.session() as session:
+        rows = await ActivityService(session).list_sessions(war_id)
+        return [
+            {
+                "user_id": row.user_id,
+                "tag": row.tag,
+                "channel_id": row.channel_id,
+                "open": row.is_open,
+            }
+            for row in rows
+        ]
+
+
+async def participants_of(db: DatabaseService, war_id: int) -> list[int]:
+    """User IDs registered as participants of a war."""
+    async with db.session() as session:
+        return [row.user_id for row in await ActivityService(session).list_participants(war_id)]
+
+
+def make_channel(channel_id: int, members: list[MagicMock] | None = None) -> MagicMock:
+    """Voice channel mock."""
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = channel_id
+    channel.name = f"voice-{channel_id}"
+    channel.members = members or []
+    return channel
+
+
+def voice_state(
+    channel: MagicMock | None,
+    *,
+    self_mute: bool = False,
+    self_deaf: bool = False,
+    mute: bool = False,
+    deaf: bool = False,
+) -> MagicMock:
+    """Voice state mock."""
+    state = MagicMock(spec=discord.VoiceState)
+    state.channel = channel
+    state.self_mute = self_mute
+    state.self_deaf = self_deaf
+    state.mute = mute
+    state.deaf = deaf
+    return state
+
+
+def make_member(
+    guild: MagicMock, *, user_id: int = USER_ID, voice: MagicMock | None = None, bot: bool = False
+) -> MagicMock:
+    """Member mock in the test guild."""
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.bot = bot
+    member.guild = guild
+    member.voice = voice
+    return member
+
+
+@pytest.fixture
+def mock_discord_bot(test_database: DatabaseService) -> Any:
+    """Bot mock with a real in-memory database, a mocked event bus and no guilds."""
+    bot: Any = MagicMock()
+    bot.database = test_database
+    bot.guilds = []
+    bot.get_guild = MagicMock(return_value=None)
+    bot.is_ready = MagicMock(return_value=False)
+    bot.wait_until_ready = AsyncMock()
+    bot.event_bus = MagicMock()
+    return bot
+
+
+@pytest.fixture
+def mock_guild(mock_discord_bot: Any) -> MagicMock:
+    """Guild mock with three voice channels, two of them tracked."""
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.name = "Test Guild"
+    guild.voice_channels = [make_channel(FRONT_ID), make_channel(LOGI_ID), make_channel(LOBBY_ID)]
+    mock_discord_bot.guilds = [guild]
+    mock_discord_bot.get_guild = MagicMock(
+        side_effect=lambda guild_id: guild if guild_id == GUILD_ID else None
+    )
+    return guild
+
+
+@pytest.fixture
+def cog(mock_discord_bot: Any) -> ActivityCog:
+    """Cog instance with the schema registered so defaults resolve."""
+    schema_service = get_config_schema_service()
+    if not schema_service.get_schema(COG_NAME):
+        schema_service.register_schema(ACTIVITY_CONFIG_SCHEMA)
+    return ActivityCog(mock_discord_bot)
+
+
+def channel_of(guild: MagicMock, channel_id: int) -> MagicMock:
+    """Voice channel mock of the guild fixture by ID."""
+    return next(channel for channel in guild.voice_channels if channel.id == channel_id)
+
+
+# ===== VOICE EVENTS =====
+
+
+@pytest.mark.asyncio
+async def test_join_tracked_channel_opens_session_and_registers_participant(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Joining a tagged channel during a war opens a session under its tag."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+
+    await cog.on_voice_state_update(
+        member, voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    sessions = await sessions_of(test_database, war_id)
+    assert sessions == [{"user_id": USER_ID, "tag": "front", "channel_id": FRONT_ID, "open": True}]
+    assert await participants_of(test_database, war_id) == [USER_ID]
+    assert cog._open[GUILD_ID][USER_ID].tag == "front"
+
+
+@pytest.mark.asyncio
+async def test_leave_closes_session(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Leaving voice closes the open session and forgets it."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, voice_state(None))
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["open"] for row in sessions] == [False]
+    assert USER_ID not in cog._open[GUILD_ID]
+
+
+@pytest.mark.asyncio
+async def test_move_between_tags_closes_and_reopens(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Moving to a channel with another tag ends one session and starts another."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    logi = voice_state(channel_of(mock_guild, LOGI_ID))
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, logi)
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [(row["tag"], row["open"]) for row in sessions] == [("front", False), ("logi", True)]
+
+
+@pytest.mark.asyncio
+async def test_move_to_untracked_channel_closes_session(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Moving to a channel without a tag stops counting."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    lobby = voice_state(channel_of(mock_guild, LOBBY_ID))
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, lobby)
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["open"] for row in sessions] == [False]
+
+
+@pytest.mark.asyncio
+async def test_mute_pauses_and_unmute_resumes_when_option_off(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """With count_muted off, muting closes the session and unmuting reopens it."""
+    await set_config(test_database, tracked_channels=TRACKED, count_muted=False)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    front = voice_state(front_channel)
+    muted = voice_state(front_channel, self_mute=True)
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, muted)
+    assert USER_ID not in cog._open[GUILD_ID]
+    await cog.on_voice_state_update(member, muted, front)
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["open"] for row in sessions] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_mute_does_not_pause_by_default(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """By default a member who hears but does not speak keeps counting."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    front = voice_state(front_channel)
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, voice_state(front_channel, self_mute=True))
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["open"] for row in sessions] == [True]
+
+
+@pytest.mark.asyncio
+async def test_deafened_join_registers_participant_without_session(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """A deafened member joining is a participant but is never counted."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+
+    await cog.on_voice_state_update(
+        member, voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID), deaf=True)
+    )
+
+    assert await sessions_of(test_database, war_id) == []
+    assert await participants_of(test_database, war_id) == [USER_ID]
+
+
+@pytest.mark.asyncio
+async def test_deafening_closes_session_even_when_muted_count(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Deafening stops the count regardless of the muted option."""
+    await set_config(test_database, tracked_channels=TRACKED, count_muted=True)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    front = voice_state(front_channel)
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, voice_state(front_channel, self_deaf=True))
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["open"] for row in sessions] == [False]
+
+
+@pytest.mark.asyncio
+async def test_voice_event_ignored_without_war_or_cog_or_for_bots(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Nothing is recorded for bots, with the cog disabled, or without an active war."""
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+
+    await set_config(test_database, tracked_channels=TRACKED)
+    await cog.on_voice_state_update(make_member(mock_guild), voice_state(None), front)
+    assert cog._open == {}
+
+    war_id = await start_war(test_database)
+    await cog.on_voice_state_update(make_member(mock_guild, bot=True), voice_state(None), front)
+    assert await sessions_of(test_database, war_id) == []
+
+    await set_config(test_database, enabled=False)
+    cog._config_cache.invalidate(GUILD_ID)
+    await cog.on_voice_state_update(make_member(mock_guild), voice_state(None), front)
+    assert await sessions_of(test_database, war_id) == []
+
+
+@pytest.mark.asyncio
+async def test_voice_event_outside_tracked_channels_is_ignored(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Moving between untracked channels touches nothing."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    lobby = voice_state(channel_of(mock_guild, LOBBY_ID))
+
+    await cog.on_voice_state_update(make_member(mock_guild), voice_state(None), lobby)
+
+    assert await participants_of(test_database, war_id) == []
+    assert cog._open == {}
+
+
+# ===== WAR EVENTS =====
+
+
+@pytest.mark.asyncio
+async def test_war_started_counts_members_already_in_voice(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """When a war starts, members already sitting in tagged channels get sessions."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    active = make_member(mock_guild, voice=voice_state(front_channel))
+    muted = make_member(
+        mock_guild, user_id=OTHER_USER_ID, voice=voice_state(front_channel, self_deaf=True)
+    )
+    front_channel.members = [active, muted, make_member(mock_guild, user_id=1, bot=True)]
+    channel_of(mock_guild, LOBBY_ID).members = [make_member(mock_guild, user_id=2)]
+
+    await cog._on_war_started({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+
+    sessions = await sessions_of(test_database, war_id)
+    assert sessions == [{"user_id": USER_ID, "tag": "front", "channel_id": FRONT_ID, "open": True}]
+    assert sorted(await participants_of(test_database, war_id)) == [USER_ID, OTHER_USER_ID]
+    assert cog._war_ids[GUILD_ID] == war_id
+
+
+@pytest.mark.asyncio
+async def test_war_started_for_unknown_guild_is_ignored(cog: ActivityCog) -> None:
+    """An event for a guild the bot is not in changes nothing."""
+    await cog._on_war_started({"guild_id": 999, "war_id": 1})
+    assert cog._war_ids == {}
+
+
+@pytest.mark.asyncio
+async def test_war_ended_closes_every_open_session(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """The end of the war closes sessions in the database and clears memory."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    await cog.on_voice_state_update(
+        make_member(mock_guild), voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    await cog._on_war_ended({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False]
+    assert GUILD_ID not in cog._open
+    assert GUILD_ID not in cog._war_ids
+
+
+@pytest.mark.asyncio
+async def test_event_subscriptions_follow_cog_lifecycle(
+    cog: ActivityCog, mock_discord_bot: Any
+) -> None:
+    """cog_load subscribes and starts the flush loop; cog_unload undoes both."""
+    with (
+        patch.object(cog.flush_loop, "start") as start,
+        patch.object(cog.flush_loop, "cancel") as cancel,
+    ):
+        await cog.cog_load()
+        await cog.cog_unload()
+
+    subscribed = {
+        call.kwargs["event_type"] for call in mock_discord_bot.event_bus.subscribe.call_args_list
+    }
+    unsubscribed = {
+        call.kwargs["event_type"] for call in mock_discord_bot.event_bus.unsubscribe.call_args_list
+    }
+    assert subscribed == unsubscribed == {EventType.WAR_STARTED, EventType.WAR_ENDED}
+    start.assert_called_once()
+    cancel.assert_called_once()
+
+
+# ===== STARTUP AND SHUTDOWN =====
+
+
+@pytest.mark.asyncio
+async def test_start_closes_stale_sessions_and_resyncs_guilds(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """At startup, sessions left open by a crash are closed and voice is rescanned."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    async with test_database.session() as session:
+        await ActivityService(session).open_session(
+            war_id=war_id,
+            user_id=OTHER_USER_ID,
+            tag="front",
+            channel_id=FRONT_ID,
+            channel_name="x",
+            started_at=datetime.now(UTC),
+        )
+        await session.commit()
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    front_channel.members = [make_member(mock_guild, voice=voice_state(front_channel))]
+
+    await cog._start()
+    await cog._start()  # the stale cleanup runs only once
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [(row["user_id"], row["open"]) for row in sessions] == [
+        (OTHER_USER_ID, False),
+        (USER_ID, True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_start_survives_a_failing_guild(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """An error while resyncing one guild is logged, not raised."""
+    with patch.object(cog, "_resync_guild", AsyncMock(side_effect=RuntimeError("boom"))):
+        await cog._start()
+
+
+@pytest.mark.asyncio
+async def test_on_ready_delegates_to_start(cog: ActivityCog) -> None:
+    """on_ready runs the startup recovery."""
+    with patch.object(cog, "_start", AsyncMock()) as start:
+        await cog.on_ready()
+    start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cog_load_starts_when_bot_already_ready(
+    cog: ActivityCog, mock_discord_bot: Any
+) -> None:
+    """Loading the cog on a ready bot recovers state immediately."""
+    mock_discord_bot.is_ready.return_value = True
+    with patch.object(cog, "_start", AsyncMock()) as start, patch.object(cog.flush_loop, "start"):
+        await cog.cog_load()
+    start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cog_unload_closes_all_open_sessions(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Unloading the cog closes every open session of every war."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    await cog.on_voice_state_update(
+        make_member(mock_guild), voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    await cog.cog_unload()
+
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False]
+    assert cog._open == {}
+
+
+# ===== FLUSH =====
+
+
+@pytest.mark.asyncio
+async def test_flush_refreshes_open_sessions_only_for_guilds_with_sessions(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """The flush loop persists minutes of open sessions and survives errors."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    await cog.on_voice_state_update(
+        make_member(mock_guild), voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    cog._war_ids[888] = 7  # a guild with a war but nobody in voice is skipped
+    with patch(
+        "discord_bot.activity.cog.ActivityService.flush_open_sessions", AsyncMock(return_value=1)
+    ) as flush:
+        await cog.flush_loop.coro(cog)
+    flush.assert_awaited_once()
+    assert flush.call_args.kwargs["war_id"] == war_id
+
+    cog._war_ids[999] = 42
+    cog._open[999] = {USER_ID: OpenSession(session_id=1, channel_id=1, tag="x")}
+    with patch(
+        "discord_bot.activity.cog.ActivityService.flush_open_sessions",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    ):
+        await cog._flush_all()
+
+
+@pytest.mark.asyncio
+async def test_before_flush_waits_for_ready(cog: ActivityCog, mock_discord_bot: Any) -> None:
+    """The flush loop waits for the bot before its first run."""
+    await cog.before_flush()
+    mock_discord_bot.wait_until_ready.assert_awaited_once()
+
+
+# ===== CONFIG CHANGES =====
+
+
+@pytest.mark.asyncio
+async def test_config_change_retags_members(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Changing the tracked channels closes sessions of dropped channels."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    member = make_member(mock_guild, voice=voice_state(front_channel))
+    front_channel.members = [member]
+    await cog.on_voice_state_update(member, voice_state(None), member.voice)
+
+    await set_config(test_database, tracked_channels=[{"channel": LOGI_ID, "tag": "logi"}])
+    await cog.on_config_changed(mock_guild, [ConfigKey.TRACKED_CHANNELS])
+
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False]
+
+
+@pytest.mark.asyncio
+async def test_config_change_of_other_keys_does_not_resync(
+    cog: ActivityCog, mock_guild: MagicMock
+) -> None:
+    """Unrelated keys only invalidate the cache."""
+    with patch.object(cog, "_resync_guild", AsyncMock()) as resync:
+        await cog.on_config_changed(mock_guild, ["something_else"])
+    resync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cog_toggled_off_closes_sessions_and_on_rescans(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Disabling stops counting; enabling again picks up members in voice."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    member = make_member(mock_guild, voice=voice_state(front_channel))
+    front_channel.members = [member]
+    await cog.on_voice_state_update(member, voice_state(None), member.voice)
+
+    await set_config(test_database, enabled=False)
+    await cog.on_cog_toggled(mock_guild, False)
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False]
+
+    await set_config(test_database, enabled=True)
+    await cog.on_cog_toggled(mock_guild, True)
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_guild_remove_closes_sessions(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Leaving a guild closes its sessions and forgets its war."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    await cog.on_voice_state_update(
+        make_member(mock_guild), voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    await cog.on_guild_remove(mock_guild)
+
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False]
+    assert GUILD_ID not in cog._war_ids
+    assert GUILD_ID not in cog._open
+
+
+@pytest.mark.asyncio
+async def test_resync_without_war_and_without_sessions_is_a_noop(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """A guild with no war and nothing open needs no database write."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    await cog._resync_guild(mock_guild)
+    assert cog._open == {}
+
+
+# ===== EXTENSION =====
+
+
+@pytest.mark.asyncio
+async def test_setup_and_teardown(mock_discord_bot: Any) -> None:
+    """The extension registers the schema and adds the cog; teardown unregisters."""
+    mock_discord_bot.add_cog = AsyncMock()
+    schema_service = get_config_schema_service()
+
+    await setup(mock_discord_bot)
+    assert schema_service.get_schema(COG_NAME) is not None
+    added = mock_discord_bot.add_cog.call_args.args[0]
+    assert isinstance(added, ActivityCog)
+    assert added.get_locked_options() == {}
+
+    await teardown(mock_discord_bot)
+    assert schema_service.get_schema(COG_NAME) is None
+    schema_service.register_schema(ACTIVITY_CONFIG_SCHEMA)

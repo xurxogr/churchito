@@ -30,6 +30,7 @@ from discord_bot.web.views.cog_settings import (
     list_assignable_roles,
     list_selectable_roles,
     list_sendable_channels,
+    list_voice_channels,
 )
 
 logger = logging.getLogger(__name__)
@@ -235,6 +236,7 @@ class GuildContext(NamedTuple):
 
     guild: Any
     channels: list[dict[str, Any]]
+    voice_channels: list[dict[str, Any]]
     roles: list[dict[str, Any]]
     assignable_roles: list[dict[str, Any]]
     locked_options: dict[str, dict[str, Any]]
@@ -253,25 +255,33 @@ def _guild_context(bot: Any, guild_id: int, cog_name: str) -> GuildContext:
         cog_name (str): Cog name
 
     Returns:
-        GuildContext: Guild (or None), sendable channels, all roles, assignable roles and
-            locked options
+        GuildContext: Guild (or None), sendable channels, voice channels, all roles,
+            assignable roles and locked options
     """
     if not bot:
         return GuildContext(
-            guild=None, channels=[], roles=[], assignable_roles=[], locked_options={}
+            guild=None,
+            channels=[],
+            voice_channels=[],
+            roles=[],
+            assignable_roles=[],
+            locked_options={},
         )
     discord_guild = bot.get_guild(guild_id)
     channels: list[dict[str, Any]] = []
+    voice_channels: list[dict[str, Any]] = []
     roles: list[dict[str, Any]] = []
     assignable_roles: list[dict[str, Any]] = []
     if discord_guild:
         bot_member = discord_guild.get_member(bot.user.id)
         channels = list_sendable_channels(guild=discord_guild, bot_member=bot_member)
+        voice_channels = list_voice_channels(guild=discord_guild)
         roles = list_selectable_roles(guild=discord_guild)
         assignable_roles = list_assignable_roles(guild=discord_guild)
     return GuildContext(
         guild=discord_guild,
         channels=channels,
+        voice_channels=voice_channels,
         roles=roles,
         assignable_roles=assignable_roles,
         locked_options=get_locked_options(bot=bot, cog_name=cog_name),
@@ -331,8 +341,8 @@ async def _render_cog_settings(
     config_values = await config_service.get_all_config(guild_id, cog_name)
     is_enabled = await config_service.is_cog_enabled(guild_id, cog_name)
 
-    discord_guild, channels, roles, assignable_roles, locked_options = _guild_context(
-        bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name
+    discord_guild, channels, voice_channels, roles, assignable_roles, locked_options = (
+        _guild_context(bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name)
     )
     cog_translations = get_i18n_service().get_cog_translations(cog_name, lang)
 
@@ -375,6 +385,7 @@ async def _render_cog_settings(
             "options": options_data,
             "enabled": is_enabled,
             "channels": channels,
+            "voice_channels": voice_channels,
             "roles": roles,
             "assignable_roles": assignable_roles,
             "ConfigOptionType": ConfigOptionType,

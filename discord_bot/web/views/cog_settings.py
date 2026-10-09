@@ -82,6 +82,31 @@ def list_sendable_channels(
     return channels
 
 
+def list_voice_channels(guild: discord.Guild) -> list[dict[str, Any]]:
+    """List every voice channel, sorted by category and name.
+
+    Voice channels are only referenced (the bot watches who is in them), so
+    no permission filter applies.
+
+    Args:
+        guild (discord.Guild): Guild to inspect
+
+    Returns:
+        list[dict[str, Any]]: Rows with string ``id`` (avoids JS precision loss), ``name``
+            and ``category``
+    """
+    channels = [
+        {
+            "id": str(channel.id),
+            "name": channel.name,
+            "category": channel.category.name if channel.category else None,
+        }
+        for channel in guild.voice_channels
+    ]
+    channels.sort(key=lambda c: (c["category"] or "", c["name"]))
+    return channels
+
+
 def _role_rows(roles: list[discord.Role]) -> list[dict[str, Any]]:
     """Turn roles into dropdown rows sorted by name.
 

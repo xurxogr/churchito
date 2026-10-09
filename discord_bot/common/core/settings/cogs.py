@@ -16,6 +16,7 @@ COG_EXTENSIONS: dict[str, str] = {
     "roles": "discord_bot.roles.cog",
     "derived_roles": "discord_bot.derived_roles.cog",
     "wars": "discord_bot.wars.cog",
+    "activity": "discord_bot.activity.cog",
 }
 
 
@@ -29,6 +30,7 @@ class CogsSettings(BaseModel):
     roles: bool = Field(description="Load the roles cog", default=True)
     derived_roles: bool = Field(description="Load the derived roles cog", default=True)
     wars: bool = Field(description="Load the wars cog", default=True)
+    activity: bool = Field(description="Load the activity cog", default=True)
 
     model_config = ConfigDict(
         extra="forbid",
@@ -41,6 +43,7 @@ class CogsSettings(BaseModel):
                 "roles": True,
                 "derived_roles": True,
                 "wars": True,
+                "activity": True,
             }
         },
     )

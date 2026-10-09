@@ -274,6 +274,23 @@
         }
       }
     },
+    "activity": {
+      "display_name": "Actividad",
+      "description": "Cuenta el tiempo que los miembros pasan en canales de voz durante la guerra activa",
+      "groups": {
+        "Tracking": "Seguimiento"
+      },
+      "options": {
+        "tracked_channels": {
+          "name": "Canales de voz seguidos",
+          "description": "Canales de voz cuya presencia cuenta, cada uno con una etiqueta (por ejemplo 'frente' y 'logistica'). El tiempo se guarda por etiqueta, así más adelante una regla puede exigir horas de una sola. Los canales que no estén en la lista no cuentan."
+        },
+        "count_muted": {
+          "name": "Contar a los silenciados",
+          "description": "Seguir contando a un miembro silenciado (por sí mismo o por el servidor) que sigue escuchando. Si está apagado, el conteo se pausa mientras esté silenciado y se reanuda al quitarse el silencio. Un miembro ensordecido nunca cuenta, diga lo que diga esta opción."
+        }
+      }
+    },
     "derived_roles": {
       "display_name": "Roles Derivados",
       "description": "Dependencias automáticas de roles: concede, requiere o prohíbe roles en función de otros roles",
