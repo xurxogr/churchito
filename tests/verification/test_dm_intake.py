@@ -3,6 +3,9 @@
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from discord_bot.common.enums.game import Game
 from discord_bot.verification.api_client import MAX_IMAGE_BYTES
 from discord_bot.verification.enums import ConfigKey
 from discord_bot.verification.handlers.dm_intake import (
@@ -112,24 +115,39 @@ class TestAckKey:
 
 
 class TestRequirementsMet:
-    """Both screenshots, plus the Steam URL when required."""
+    """The game's screenshots, plus the Steam URL when required."""
 
     def test_screenshots_only_when_steam_not_required(self) -> None:
         """Two screenshots suffice when Steam is optional."""
-        assert requirements_met(request=_request("a", "b", None), steam_required=False)
-        assert not requirements_met(request=_request("a", None, None), steam_required=False)
+        assert requirements_met(
+            request=_request("a", "b", None), steam_required=False, screenshots_required=2
+        )
+        assert not requirements_met(
+            request=_request("a", None, None), steam_required=False, screenshots_required=2
+        )
+
+    def test_one_screenshot_when_the_game_needs_one(self) -> None:
+        """Anvil completes with a single screenshot."""
+        assert requirements_met(
+            request=_request("a", None, None), steam_required=False, screenshots_required=1
+        )
 
     def test_steam_needed_when_required(self) -> None:
         """Steam URL is mandatory when configured as required."""
-        assert not requirements_met(request=_request("a", "b", None), steam_required=True)
-        assert requirements_met(request=_request("a", "b", "https://s"), steam_required=True)
+        assert not requirements_met(
+            request=_request("a", "b", None), steam_required=True, screenshots_required=2
+        )
+        assert requirements_met(
+            request=_request("a", "b", "https://s"), steam_required=True, screenshots_required=2
+        )
 
 
-def _intake_ctx(config: dict[str, Any]) -> IntakeContext:
+def _intake_ctx(config: dict[str, Any], game: Game = Game.FOXHOLE) -> IntakeContext:
     """Build an intake context with a mocked DM channel.
 
     Args:
         config (dict[str, Any]): Cog configuration.
+        game (Game): Game the guild plays.
 
     Returns:
         IntakeContext: Context whose ``message.channel.send`` is an AsyncMock.
@@ -146,6 +164,7 @@ def _intake_ctx(config: dict[str, Any]) -> IntakeContext:
         session=MagicMock(),
         verification_service=MagicMock(),
         config_service=MagicMock(),
+        game=game,
     )
 
 
@@ -167,6 +186,17 @@ class TestReplySkipsEmptyMessages:
         await _reply(ctx=ctx, key=ConfigKey.SCREENSHOTS_RECEIVED_MESSAGE)
 
         ctx.message.channel.send.assert_awaited_once_with(content="Thanks TestUser!")
+
+    @pytest.mark.parametrize(("game", "count"), [(Game.FOXHOLE, "2"), (Game.ANVIL, "1")])
+    async def test_reply_fills_the_screenshot_count(self, game: Game, count: str) -> None:
+        """Every reply can name how many screenshots the game needs."""
+        ctx = _intake_ctx(
+            config={ConfigKey.WRONG_IMAGES_MESSAGE: "Send {screenshot_count}"}, game=game
+        )
+
+        await _reply(ctx=ctx, key=ConfigKey.WRONG_IMAGES_MESSAGE)
+
+        ctx.message.channel.send.assert_awaited_once_with(content=f"Send {count}")
 
     async def test_cleared_not_found_message_sends_nothing(self) -> None:
         """A cleared (or missing) not-found message is not sent."""

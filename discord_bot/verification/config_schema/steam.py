@@ -54,10 +54,10 @@ OPTIONS: list[ConfigOption] = [
         option_type=ConfigOptionType.TEXTAREA,
         default=(
             "Your Steam profile URL has been received. "
-            "Please also send your **2 screenshots** to continue."
+            "Please also send your **{screenshot_count}** screenshot(s) to continue."
         ),
         max_length=2000,
-        placeholders=["username"],
+        placeholders=["username", "screenshot_count"],
         group="Steam Profile",
     ),
     ConfigOption(

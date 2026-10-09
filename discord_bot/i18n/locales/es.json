@@ -509,7 +509,7 @@
         "dm_instructions_message": {
           "name": "Instrucciones por DM",
           "description": "Mensaje enviado al usuario por DM con instrucciones",
-          "default": "**Instrucciones de Verificación**\n\n¡Hola {username}! Para completar tu verificación en **{server_name}**, envía **2 capturas de pantalla** en un solo mensaje."
+          "default": "**Instrucciones de Verificación**\n\n¡Hola {username}! Para completar tu verificación en **{server_name}**, envía **{screenshot_count}** captura(s) de pantalla en un solo mensaje."
         },
         "regular_roles_add": {
           "name": "Roles a añadir",
@@ -532,7 +532,7 @@
         "dm_instructions_ally_message": {
           "name": "Instrucciones por DM",
           "description": "Mensaje enviado al usuario por DM con instrucciones",
-          "default": "**Instrucciones de Verificación (Aliado)**\n\n¡Hola {username}! Para completar tu verificación como aliado en **{server_name}**, envía **2 capturas de pantalla** en un solo mensaje."
+          "default": "**Instrucciones de Verificación (Aliado)**\n\n¡Hola {username}! Para completar tu verificación como aliado en **{server_name}**, envía **{screenshot_count}** captura(s) de pantalla en un solo mensaje."
         },
         "ally_roles_add": {
           "name": "Roles a añadir",
@@ -714,8 +714,8 @@
         },
         "wrong_images_message": {
           "name": "Error: imágenes incorrectas",
-          "description": "Mensaje cuando no se envían exactamente 2 imágenes",
-          "default": "Debes enviar exactamente **2 capturas de pantalla** en el mismo mensaje. Por favor, inténtalo de nuevo."
+          "description": "Mensaje cuando no se envía el número de imágenes requerido",
+          "default": "Debes enviar exactamente **{screenshot_count}** captura(s) de pantalla en el mismo mensaje. Por favor, inténtalo de nuevo."
         },
         "dm_disabled_message": {
           "name": "Error: DMs deshabilitados",

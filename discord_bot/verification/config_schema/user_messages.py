@@ -45,11 +45,14 @@ OPTIONS: list[ConfigOption] = [
     ConfigOption(
         key=ConfigKey.WRONG_IMAGES_MESSAGE,
         name="Error: wrong images",
-        description="Message when exactly 2 images are not sent",
+        description="Message when the required number of images is not sent",
         option_type=ConfigOptionType.TEXTAREA,
-        default=("You must send exactly **2 screenshots** in the same message. Please try again."),
+        default=(
+            "You must send exactly **{screenshot_count}** screenshot(s) in the same message. "
+            "Please try again."
+        ),
         max_length=2000,
-        placeholders=["username"],
+        placeholders=["username", "screenshot_count"],
         group="User Messages",
     ),
     ConfigOption(

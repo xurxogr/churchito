@@ -509,7 +509,7 @@
         "dm_instructions_message": {
           "name": "DM instructions",
           "description": "Message sent to user via DM with instructions",
-          "default": "**Verification Instructions**\n\nHello {username}! To complete your verification in **{server_name}**, send **2 screenshots** in a single message."
+          "default": "**Verification Instructions**\n\nHello {username}! To complete your verification in **{server_name}**, send **{screenshot_count}** screenshot(s) in a single message."
         },
         "regular_roles_add": {
           "name": "Roles to add",
@@ -532,7 +532,7 @@
         "dm_instructions_ally_message": {
           "name": "DM instructions",
           "description": "Message sent to user via DM with instructions",
-          "default": "**Verification Instructions (Ally)**\n\nHello {username}! To complete your verification as an ally in **{server_name}**, send **2 screenshots** in a single message."
+          "default": "**Verification Instructions (Ally)**\n\nHello {username}! To complete your verification as an ally in **{server_name}**, send **{screenshot_count}** screenshot(s) in a single message."
         },
         "ally_roles_add": {
           "name": "Roles to add",
@@ -714,8 +714,8 @@
         },
         "wrong_images_message": {
           "name": "Error: wrong images",
-          "description": "Message when exactly 2 images are not sent",
-          "default": "You must send exactly **2 screenshots** in the same message. Please try again."
+          "description": "Message when the required number of images is not sent",
+          "default": "You must send exactly **{screenshot_count}** screenshot(s) in the same message. Please try again."
         },
         "dm_disabled_message": {
           "name": "Error: DMs disabled",

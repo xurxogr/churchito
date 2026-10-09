@@ -23,6 +23,7 @@ from discord_bot.verification.handlers.mod_messages import (
 )
 from discord_bot.verification.handlers.utils import calculate_expires_timestamp
 from discord_bot.verification.models import VerificationRequest
+from discord_bot.verification.screenshots import screenshots_required
 from discord_bot.verification.service import VerificationService
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,11 @@ async def _answer(ctx: StartContext, key: ConfigKey, fallback: str = "") -> None
 
 
 async def _send_instructions(
-    ctx: StartContext, request: VerificationRequest, timeout_minutes: int
+    *,
+    ctx: StartContext,
+    request: VerificationRequest,
+    timeout_minutes: int,
+    screenshot_count: int,
 ) -> bool:
     """DM the verification instructions to the user.
 
@@ -113,6 +118,7 @@ async def _send_instructions(
         ctx (StartContext): Start context.
         request (VerificationRequest): Newly created request.
         timeout_minutes (int): Screenshot timeout in minutes.
+        screenshot_count (int): Screenshots the guild's game needs.
 
     Returns:
         bool: False if the user does not accept DMs.
@@ -131,6 +137,7 @@ async def _send_instructions(
         ),
         expected_faction=Faction.display_name_of(config.get(ConfigKey.VERIFICATION_FACTION)),
         expected_shard=config.get(ConfigKey.VERIFICATION_SHARD) or "",
+        screenshot_count=str(screenshot_count),
     )
     try:
         await ctx.user.send(content=formatted_dm)
@@ -252,8 +259,14 @@ async def _create_and_notify(ctx: StartContext, mod_channel: discord.TextChannel
             verification_type=ctx.verification_type,
         )
         timeout_minutes = effective_timeout_minutes(ctx.config)
+        game = await ConfigService(session=session).get_game(guild.id)
 
-        if not await _send_instructions(ctx=ctx, request=request, timeout_minutes=timeout_minutes):
+        if not await _send_instructions(
+            ctx=ctx,
+            request=request,
+            timeout_minutes=timeout_minutes,
+            screenshot_count=screenshots_required(game),
+        ):
             await service.cancel(request_id=request.id, guild_name=guild.name)
             await session.commit()
             await _answer(ctx=ctx, key=ConfigKey.DM_DISABLED_MESSAGE)

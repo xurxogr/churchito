@@ -23,7 +23,7 @@ OPTIONS: list[ConfigOption] = [
         default=(
             "**Verification Instructions (Ally)**\n\n"
             "Hello {username}! To complete your verification as an ally in **{server_name}**, "
-            "send **2 screenshots** in a single message."
+            "send **{screenshot_count}** screenshot(s) in a single message."
         ),
         max_length=4000,
         placeholders=[
@@ -32,6 +32,7 @@ OPTIONS: list[ConfigOption] = [
             "server_name",
             "verification_type",
             "expires",
+            "screenshot_count",
             "expected_faction",
             "expected_shard",
         ],

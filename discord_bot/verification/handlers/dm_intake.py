@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 import discord
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from discord_bot.common.enums.game import Game
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import is_valid_discord_cdn_url
 from discord_bot.verification.api_client import MAX_IMAGE_BYTES, call_verification_api
@@ -25,6 +26,11 @@ from discord_bot.verification.models import (
     SteamProfileCheckResult,
     VerificationAPIResult,
     VerificationRequest,
+)
+from discord_bot.verification.screenshots import (
+    has_screenshots,
+    screenshots_required,
+    uses_ocr,
 )
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.steam_client import (
@@ -46,6 +52,16 @@ class IntakeContext(NamedTuple):
     session: AsyncSession
     verification_service: VerificationService
     config_service: ConfigService
+    game: Game
+
+    @property
+    def screenshots_required(self) -> int:
+        """Screenshots the guild's game needs.
+
+        Returns:
+            int: Number of screenshots expected in one DM.
+        """
+        return screenshots_required(self.game)
 
 
 class IngestResult(NamedTuple):
@@ -86,7 +102,7 @@ def reminder_key(
     """Pick the reminder to send when the DM contained nothing new.
 
     Args:
-        screenshots_saved (bool): Whether both screenshots are already stored.
+        screenshots_saved (bool): Whether every required screenshot is already stored.
         steam_required (bool): Whether a Steam profile URL is required.
         steam_saved (bool): Whether the Steam profile URL is already stored.
 
@@ -114,22 +130,25 @@ def ack_key(completed_screenshots: bool) -> ConfigKey:
     return ConfigKey.STEAM_URL_RECEIVED_MESSAGE
 
 
-def requirements_met(request: VerificationRequest, steam_required: bool) -> bool:
+def requirements_met(
+    *, request: VerificationRequest, steam_required: bool, screenshots_required: int
+) -> bool:
     """Whether every required item is stored on the request.
 
     Args:
         request (VerificationRequest): Verification request.
         steam_required (bool): Whether a Steam profile URL is required.
+        screenshots_required (int): Screenshots the guild's game needs.
 
     Returns:
-        bool: True when both screenshots (and the Steam URL, if required) are present.
+        bool: True when the screenshots (and the Steam URL, if required) are present.
     """
-    has_screenshots = bool(request.screenshot_1_url and request.screenshot_2_url)
-    return has_screenshots and (not steam_required or bool(request.steam_profile_url))
+    stored = has_screenshots(request=request, required=screenshots_required)
+    return stored and (not steam_required or bool(request.steam_profile_url))
 
 
 async def _reply(ctx: IntakeContext, key: ConfigKey, **values: str | None) -> None:
-    """Send a configured message to the user, with the username placeholder filled.
+    """Send a configured message to the user, with username and screenshot count filled.
 
     Args:
         ctx (IntakeContext): Intake context.
@@ -137,7 +156,10 @@ async def _reply(ctx: IntakeContext, key: ConfigKey, **values: str | None) -> No
         **values (str | None): Extra placeholders.
     """
     formatted = format_message(
-        template=ctx.config.get(key), username=ctx.message.author.name, **values
+        template=ctx.config.get(key),
+        username=ctx.message.author.name,
+        screenshot_count=str(ctx.screenshots_required),
+        **values,
     )
     # The dashboard stores empty strings for cleared messages and Discord
     # rejects empty content with a 400, which would roll back the whole
@@ -163,7 +185,7 @@ async def _send_not_found(ctx: IntakeContext) -> None:
 async def _store_screenshots(
     ctx: IntakeContext, request_id: int, attachments: list[discord.Attachment]
 ) -> VerificationRequest | None:
-    """Validate and store the two screenshots.
+    """Validate and store the screenshots the guild's game needs.
 
     Args:
         ctx (IntakeContext): Intake context.
@@ -174,22 +196,24 @@ async def _store_screenshots(
         VerificationRequest | None: Updated request, or None if the user was
             already told what went wrong.
     """
-    if len(attachments) != 2:
+    if len(attachments) != ctx.screenshots_required:
         await _reply(ctx=ctx, key=ConfigKey.WRONG_IMAGES_MESSAGE)
         return None
 
-    url1 = attachments[0].url
-    url2 = attachments[1].url
-    if not is_valid_discord_cdn_url(url1) or not is_valid_discord_cdn_url(url2):
+    urls = [attachment.url for attachment in attachments]
+    if not all(is_valid_discord_cdn_url(url) for url in urls):
         logger.warning(
             f"[{ctx.guild_name}] Invalid screenshot URLs for {ctx.message.author.name}: "
-            f"{url1[:50]}..., {url2[:50]}..."
+            + ", ".join(f"{url[:50]}..." for url in urls)
         )
         await _reply(ctx=ctx, key=ConfigKey.WRONG_IMAGES_MESSAGE)
         return None
 
     request = await ctx.verification_service.update_screenshots(
-        request_id=request_id, url1=url1, url2=url2, guild_name=ctx.guild_name
+        request_id=request_id,
+        url1=urls[0],
+        url2=urls[1] if len(urls) > 1 else None,
+        guild_name=ctx.guild_name,
     )
     if not request:
         await _send_not_found(ctx)
@@ -247,7 +271,7 @@ async def _ingest_items(
         IngestResult: Updated request (None when nothing left the request
             complete enough to continue) and which items this DM completed.
     """
-    screenshots_saved = bool(request.screenshot_1_url and request.screenshot_2_url)
+    screenshots_saved = has_screenshots(request=request, required=ctx.screenshots_required)
     steam_saved = bool(request.steam_profile_url)
     completed_screenshots = False
     completed_steam = False
@@ -301,13 +325,19 @@ async def _call_api(
 
     Args:
         ctx (IntakeContext): Intake context.
-        request (VerificationRequest): Request with both screenshots stored.
+        request (VerificationRequest): Request with its screenshots stored.
 
     Returns:
-        VerificationAPIResult | None: API result, or None when the API is not configured.
+        VerificationAPIResult | None: API result, or None when the API is not configured
+            or cannot read the guild's game (the request is then reviewed by hand).
     """
     settings = ctx.cog.bot.settings.verification
-    if not (settings.api_url and request.screenshot_1_url and request.screenshot_2_url):
+    if not (
+        settings.api_url
+        and uses_ocr(ctx.game)
+        and request.screenshot_1_url
+        and request.screenshot_2_url
+    ):
         return None
 
     guild = ctx.guild
@@ -462,6 +492,7 @@ async def handle_dm_screenshots(
             session=session,
             verification_service=verification_service,
             config_service=config_service,
+            game=await config_service.get_game(guild_id),
         )
 
         request = await verification_service.get_request(request_id)
@@ -482,7 +513,11 @@ async def handle_dm_screenshots(
         if not ingest.request:
             return
 
-        if not requirements_met(request=ingest.request, steam_required=steam_required):
+        if not requirements_met(
+            request=ingest.request,
+            steam_required=steam_required,
+            screenshots_required=ctx.screenshots_required,
+        ):
             await _reply(ctx=ctx, key=ack_key(completed_screenshots=ingest.completed_screenshots))
             await session.commit()
             return

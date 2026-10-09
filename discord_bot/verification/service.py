@@ -252,7 +252,7 @@ class VerificationService:
         return list(result.scalars().all())
 
     async def update_screenshots(
-        self, request_id: int, url1: str, url2: str, guild_name: str
+        self, request_id: int, url1: str, url2: str | None, guild_name: str
     ) -> VerificationRequest | None:
         """Update request with screenshots.
 
@@ -262,7 +262,7 @@ class VerificationService:
         Args:
             request_id (int): Request ID
             url1 (str): URL of the first screenshot
-            url2 (str): URL of the second screenshot
+            url2 (str | None): URL of the second screenshot, None when the game needs one
             guild_name (str): Guild name
 
         Returns:

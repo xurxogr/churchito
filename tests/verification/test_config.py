@@ -211,3 +211,25 @@ class TestShardPlaceholdersAreFoxholeOnly:
     def test_hidden_on_anvil(self) -> None:
         """Anvil lists none of them."""
         assert not self.SHARD_PLACEHOLDERS & self._placeholders(Game.ANVIL)
+
+
+class TestScreenshotCountMessages:
+    """Messages about the screenshots name the count instead of a fixed 2."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            ConfigKey.DM_INSTRUCTIONS_MESSAGE,
+            ConfigKey.DM_INSTRUCTIONS_ALLY_MESSAGE,
+            ConfigKey.WRONG_IMAGES_MESSAGE,
+            ConfigKey.STEAM_URL_RECEIVED_MESSAGE,
+        ],
+    )
+    def test_default_uses_the_placeholder(self, key: ConfigKey) -> None:
+        """The placeholder is offered and the default relies on it."""
+        option = VERIFICATION_CONFIG_SCHEMA.get_option(key)
+
+        assert option is not None
+        assert "screenshot_count" in (option.placeholders or [])
+        assert "{screenshot_count}" in option.default
+        assert "2 screenshots" not in option.default
