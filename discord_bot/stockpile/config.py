@@ -1,6 +1,7 @@
 """Configuration and schema for the stockpile cog."""
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.utils.command_name import validate_command_name
@@ -13,6 +14,7 @@ STOCKPILE_CONFIG_SCHEMA = CogConfigSchema(
     display_name="Stockpile",
     description="Manage stockpile information with location and access codes",
     icon="📦",
+    games=frozenset({Game.FOXHOLE}),
     options=[
         # ===== 1. GENERAL =====
         ConfigOption(

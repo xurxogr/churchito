@@ -3,6 +3,7 @@
 from enum import StrEnum
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.utils.command_name import validate_command_name
@@ -61,6 +62,7 @@ WARS_CONFIG_SCHEMA = CogConfigSchema(
     display_name="Wars",
     description="Mark when a war starts and ends; other features count time within the active war",
     icon="⚔️",
+    games=frozenset({Game.FOXHOLE, Game.ANVIL}),
     options=[
         # ===== 1. GENERAL =====
         ConfigOption(

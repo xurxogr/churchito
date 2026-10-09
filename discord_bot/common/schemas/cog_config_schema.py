@@ -4,6 +4,7 @@ import copy
 
 from pydantic import BaseModel, Field
 
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.config_option import ConfigOption
 
 
@@ -19,6 +20,10 @@ class CogConfigSchema(BaseModel):
     description: str = Field(default="", description="Description of the cog")
     icon: str = Field(default="", description="Emoji or icon to display in the UI")
     toggleable: bool = Field(default=True, description="Whether the cog can be enabled/disabled")
+    games: frozenset[Game] = Field(
+        default_factory=frozenset,
+        description="Games the cog works for; empty means any game, or none",
+    )
     options: list[ConfigOption] = Field(
         default_factory=list, description="List of configurable options"
     )
@@ -36,6 +41,17 @@ class CogConfigSchema(BaseModel):
             if option.key == key:
                 return option
         return None
+
+    def supports_game(self, game: Game) -> bool:
+        """Whether the cog can run in a guild that plays ``game``.
+
+        Args:
+            game (Game): Game the guild plays
+
+        Returns:
+            bool: True when the cog has no game restriction or lists the game
+        """
+        return not self.games or game in self.games
 
     def get_default_values(self) -> dict[str, object]:
         """Get a dictionary with default values for all options.

@@ -26,7 +26,7 @@
                 <span class="cog-icon">{{ cog.icon }}</span>
                 <span class="cog-name">{{ cog.display_name }}</span>
                 {% if cog.toggleable %}
-                <span class="cog-status {% if cog.enabled %}status-enabled{% else %}status-disabled{% endif %}">
+                <span id="cog-status-{{ cog.name }}" class="cog-status {% if cog.enabled %}status-enabled{% else %}status-disabled{% endif %}">
                     {% if cog.enabled %}✓{% else %}✗{% endif %}
                 </span>
                 {% endif %}

@@ -1,5 +1,6 @@
 """Configuration and schema for the verification cog."""
 
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.verification.config_schema import (
     ally,
@@ -25,6 +26,7 @@ VERIFICATION_CONFIG_SCHEMA = CogConfigSchema(
     display_name="Verification",
     description="User verification system with screenshots",
     icon="✅",
+    games=frozenset({Game.FOXHOLE, Game.ANVIL}),
     options=[
         *general.OPTIONS,
         *panel.OPTIONS,

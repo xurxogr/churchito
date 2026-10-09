@@ -26,7 +26,8 @@
       "no_permission": "Sin permisos",
       "select_category": "Selecciona una categoría arriba para ver y editar su configuración.",
       "no_servers": "No tienes ningún servidor donde puedas gestionar el bot.",
-      "need_permission": "Necesitas el permiso \"Gestionar Servidor\" o ser el propietario del servidor."
+      "need_permission": "Necesitas el permiso \"Gestionar Servidor\" o ser el propietario del servidor.",
+      "cog_requires_game": "Este módulo solo funciona con: {games}. Elige el juego en los ajustes del Bot para activarlo."
     },
     "dashboard": {
       "your_servers": "Tus Servidores",
@@ -389,7 +390,7 @@
         },
         "game": {
           "name": "Juego",
-          "description": "Juego al que juega este servidor. Decide el comportamiento propio de cada juego, como las capturas de la verificación y las facciones disponibles.",
+          "description": "Juego al que juega este servidor. Decide el comportamiento propio de cada juego, como las capturas de la verificación y las facciones disponibles. Los módulos que no soportan el juego elegido se desactivan: verificación y guerras necesitan Foxhole o Anvil, stockpile necesita Foxhole.",
           "choices": {
             "None": "Ninguno",
             "Foxhole": "Foxhole",

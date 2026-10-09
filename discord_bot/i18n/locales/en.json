@@ -26,7 +26,8 @@
       "no_permission": "No permissions",
       "select_category": "Select a category above to view and edit its configuration.",
       "no_servers": "You don't have any servers where you can manage the bot.",
-      "need_permission": "You need the \"Manage Server\" permission or be the server owner."
+      "need_permission": "You need the \"Manage Server\" permission or be the server owner.",
+      "cog_requires_game": "This module only works with: {games}. Choose the game in the Bot settings to enable it."
     },
     "dashboard": {
       "your_servers": "Your Servers",
@@ -389,7 +390,7 @@
         },
         "game": {
           "name": "Game",
-          "description": "Game this server plays. It decides game-specific behaviour such as the verification screenshots and the factions offered.",
+          "description": "Game this server plays. It decides game-specific behaviour such as the verification screenshots and the factions offered. Modules that don't support the chosen game are switched off: verification and wars need Foxhole or Anvil, stockpile needs Foxhole.",
           "choices": {
             "None": "None",
             "Foxhole": "Foxhole",

@@ -14,13 +14,14 @@ from sqlalchemy import select
 from discord_bot.common.core import AppSettings
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.enums.event_type import EventType
-from discord_bot.common.enums.game import Game
+from discord_bot.common.enums.game import DEFAULT_GAME, Game
 from discord_bot.common.models import Guild as GuildModel
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services import DatabaseService
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.event_bus import get_event_bus
+from discord_bot.common.services.guild_game import BOT_COG_NAME, GAME_KEY
 from discord_bot.health import GatewayWatchdog, HealthChecker
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ COMMAND_RECOVERY_COOLDOWN = 300.0
 
 # Bot configuration schema (admin permissions, game)
 BOT_CONFIG_SCHEMA = CogConfigSchema(
-    cog_name="bot",
+    cog_name=BOT_COG_NAME,
     display_name="Bot",
     description="General bot settings, admin permissions and game",
     icon="🤖",
@@ -49,11 +50,13 @@ BOT_CONFIG_SCHEMA = CogConfigSchema(
             default=[],
         ),
         ConfigOption(
-            key="game",
+            key=GAME_KEY,
             name="Game",
             description=(
                 "Game this server plays. It decides game-specific behaviour such as "
-                "the verification screenshots and the factions offered."
+                "the verification screenshots and the factions offered. Modules that "
+                "don't support the chosen game are switched off: verification and wars "
+                "need Foxhole or Anvil, stockpile needs Foxhole."
             ),
             option_type=ConfigOptionType.TEXT_CHOICE,
             choices=[
@@ -61,8 +64,7 @@ BOT_CONFIG_SCHEMA = CogConfigSchema(
                 ("Foxhole", Game.FOXHOLE),
                 ("Anvil", Game.ANVIL),
             ],
-            # Foxhole is what every existing guild already runs
-            default=Game.FOXHOLE,
+            default=DEFAULT_GAME,
         ),
     ],
 )

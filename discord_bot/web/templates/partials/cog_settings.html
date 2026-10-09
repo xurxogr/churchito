@@ -29,6 +29,7 @@
                     <input
                         type="checkbox"
                         {% if enabled %}checked{% endif %}
+                        {% if game_block_message and not enabled %}disabled{% endif %}
                         onchange="handleCogToggle(this)"
                     >
                     <span class="toggle-slider"></span>
@@ -36,6 +37,9 @@
                 </label>
             </form>
         </div>
+        {% if game_block_message %}
+        <p class="cog-game-hint">{{ game_block_message }}</p>
+        {% endif %}
         {% endif %}
     </div>
 
@@ -1027,11 +1031,16 @@
 >
     <span class="cog-icon">{{ schema.icon }}</span>
     <span class="cog-name">{{ schema.display_name }}</span>
-    <span class="cog-status {% if enabled %}status-enabled{% else %}status-disabled{% endif %}">
+    <span id="cog-status-{{ cog_name }}" class="cog-status {% if enabled %}status-enabled{% else %}status-disabled{% endif %}">
         {% if enabled %}✓{% else %}✗{% endif %}
     </span>
 </button>
 {% endif %}
+
+<!-- OOB swap of the tabs a game change just switched off -->
+{% for disabled_cog in game_disabled_cogs %}
+<span id="cog-status-{{ disabled_cog }}" class="cog-status status-disabled" hx-swap-oob="true">✗</span>
+{% endfor %}
 
 <script>
 // Track changed options - use window to ensure single global instance

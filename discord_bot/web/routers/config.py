@@ -13,7 +13,6 @@ from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.embed_builder import COLOR_TAGS, GLOBAL_PLACEHOLDERS
-from discord_bot.common.utils.keyed_locks import KeyedLocks
 from discord_bot.i18n import get_i18n_service
 from discord_bot.web.cog_notifications import notify_cog_config_changed, notify_cog_toggled
 from discord_bot.web.config_validation import prepare_option_value
@@ -21,6 +20,12 @@ from discord_bot.web.dependencies import (
     DbSession,
     RequireAuth,
     require_guild_access,
+)
+from discord_bot.web.game_cogs import (
+    apply_game_change,
+    cog_toggle_locks,
+    game_block_message,
+    is_blocked_by_game,
 )
 from discord_bot.web.middleware import get_csrf_token
 from discord_bot.web.views.cog_settings import (
@@ -36,10 +41,6 @@ from discord_bot.web.views.cog_settings import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/guild", tags=["config"])
-
-# Serialize toggles per (guild, cog): a double click would otherwise read the
-# same state twice and apply the same flip (and its cog callback) two times
-cog_toggle_locks = KeyedLocks()
 
 
 def get_templates(request: Request) -> Jinja2Templates:
@@ -312,6 +313,7 @@ async def _render_cog_settings(
     user: dict[str, Any] | None = None,
     error: str | None = None,
     lang: str | None = None,
+    game_disabled_cogs: list[str] | None = None,
 ) -> HTMLResponse:
     """Render the cog configuration partial.
 
@@ -323,6 +325,8 @@ async def _render_cog_settings(
         user (dict[str, Any] | None): Authenticated user (for placeholder preview)
         error (str | None): Optional error message
         lang (str | None): Language code
+        game_disabled_cogs (list[str] | None): Cogs a game change just switched off,
+            so their sidebar tabs are refreshed
 
     Returns:
         HTMLResponse: Partial HTML with cog configuration
@@ -340,6 +344,10 @@ async def _render_cog_settings(
     config_service = ConfigService(session)
     config_values = await config_service.get_all_config(guild_id, cog_name)
     is_enabled = await config_service.is_cog_enabled(guild_id, cog_name)
+    game_blocked = await is_blocked_by_game(
+        config_service=config_service, guild_id=guild_id, schema=schema
+    )
+    block_message = game_block_message(schema=schema, lang=lang) if game_blocked else None
 
     discord_guild, channels, voice_channels, roles, assignable_roles, locked_options = (
         _guild_context(bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name)
@@ -384,6 +392,8 @@ async def _render_cog_settings(
             },
             "options": options_data,
             "enabled": is_enabled,
+            "game_block_message": block_message,
+            "game_disabled_cogs": game_disabled_cogs or [],
             "channels": channels,
             "voice_channels": voice_channels,
             "roles": roles,
@@ -447,14 +457,27 @@ async def toggle_cog(
         HTMLResponse: Updated partial
     """
     # Validate cog exists before any DB operation
-    schema_service = get_config_schema_service()
-    if not schema_service.get_schema(cog_name):
+    schema = get_config_schema_service().get_schema(cog_name)
+    if not schema:
         raise HTTPException(status_code=404, detail="Cog not found")
 
     config_service = ConfigService(session)
     async with cog_toggle_locks.acquire((guild_id, cog_name)):
         current = await config_service.is_cog_enabled(guild_id, cog_name)
         new_state = not current
+        if new_state and await is_blocked_by_game(
+            config_service=config_service, guild_id=guild_id, schema=schema
+        ):
+            lang = get_browser_language(request)
+            return await _render_cog_settings(
+                request=request,
+                guild_id=guild_id,
+                cog_name=cog_name,
+                session=session,
+                user=user,
+                error=game_block_message(schema=schema, lang=lang),
+                lang=lang,
+            )
         await config_service.set_cog_enabled(guild_id, cog_name, new_state)
 
         # Commit so the cog sees the change in its own session
@@ -546,6 +569,16 @@ async def update_option(
     apply_error = await notify_cog_config_changed(
         request=request, guild_id=guild_id, cog_name=cog_name, keys=[key]
     )
+    game_change = await apply_game_change(
+        request=request,
+        session=session,
+        config_service=config_service,
+        guild_id=guild_id,
+        cog_name=cog_name,
+        keys=[key],
+    )
+    errors = [apply_error] if apply_error else []
+    errors.extend(game_change.errors)
 
     return await _render_cog_settings(
         request=request,
@@ -553,7 +586,8 @@ async def update_option(
         cog_name=cog_name,
         session=session,
         user=user,
-        error=apply_error,
+        error="; ".join(errors) if errors else None,
+        game_disabled_cogs=game_change.disabled_cogs,
     )
 
 
@@ -653,6 +687,16 @@ async def update_options_batch(
         if apply_error:
             errors.append(apply_error)
 
+    game_change = await apply_game_change(
+        request=request,
+        session=session,
+        config_service=config_service,
+        guild_id=guild_id,
+        cog_name=cog_name,
+        keys=saved_keys,
+    )
+    errors.extend(game_change.errors)
+
     error_message = "; ".join(errors) if errors else None
     return await _render_cog_settings(
         request=request,
@@ -661,4 +705,5 @@ async def update_options_batch(
         session=session,
         user=user,
         error=error_message,
+        game_disabled_cogs=game_change.disabled_cogs,
     )

@@ -14,3 +14,16 @@ class Game(StrEnum):
     NONE = "none"
     FOXHOLE = "foxhole"
     ANVIL = "anvil"
+
+    @property
+    def display_name(self) -> str:
+        """Name shown to users.
+
+        Returns:
+            str: Title-cased value, e.g. ``"Foxhole"``
+        """
+        return self.value.title()
+
+
+# Foxhole is what every guild ran before the setting existed
+DEFAULT_GAME = Game.FOXHOLE

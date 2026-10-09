@@ -675,6 +675,11 @@ a:hover {
     gap: 12px;
 }
 
+.cog-header p.cog-game-hint {
+    color: var(--accent-warning);
+    margin: 8px 0 0;
+}
+
 .markdown-info {
     background-color: rgba(88, 101, 242, 0.08);
     border-left: 4px solid var(--accent-primary);
