@@ -1,6 +1,6 @@
 """Tests for ActivityCog: voice events, war events, resync, flush and lifecycle."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,7 +8,7 @@ import discord
 import pytest
 
 from discord_bot.activity.cog import ActivityCog, setup, teardown
-from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, ConfigKey
+from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, ConfigKey, RoleRemoval
 from discord_bot.activity.service import ActivityService
 from discord_bot.activity.tracking import OpenSession
 from discord_bot.common.enums.event_type import EventType
@@ -23,6 +23,8 @@ OTHER_USER_ID = 444555666
 FRONT_ID = 1001
 LOGI_ID = 1002
 LOBBY_ID = 1003
+ROLE_ID = 501
+RULES = [{"tag": "", "min_hours": 2, "role": ROLE_ID}]
 
 TRACKED = [
     {"channel": FRONT_ID, "tag": "front"},
@@ -629,3 +631,226 @@ async def test_setup_and_teardown(mock_discord_bot: Any) -> None:
     await teardown(mock_discord_bot)
     assert schema_service.get_schema(COG_NAME) is None
     schema_service.register_schema(ACTIVITY_CONFIG_SCHEMA)
+
+
+# ===== ACTIVITY ROLES =====
+
+
+async def add_closed_session(
+    db: DatabaseService, *, war_id: int, user_id: int, minutes: int, tag: str = "front"
+) -> None:
+    """Store a finished session worth the given minutes."""
+    started = datetime.now(UTC) - timedelta(minutes=minutes)
+    async with db.session() as session:
+        service = ActivityService(session)
+        opened = await service.open_session(
+            war_id=war_id,
+            user_id=user_id,
+            tag=tag,
+            channel_id=FRONT_ID,
+            channel_name="x",
+            started_at=started,
+        )
+        await service.close_session(session_id=opened.id, ended_at=datetime.now(UTC))
+        await session.commit()
+
+
+@pytest.fixture
+def role(mock_guild: MagicMock) -> MagicMock:
+    """Manageable role resolved by the guild fixture."""
+    role = MagicMock(spec=discord.Role)
+    role.id = ROLE_ID
+    role.name = "Veteran"
+    role.members = []
+    mock_guild.get_role = MagicMock(
+        side_effect=lambda role_id: role if role_id == ROLE_ID else None
+    )
+    return role
+
+
+def guild_member(guild: MagicMock, user_id: int) -> MagicMock:
+    """Member without roles, resolvable through guild.get_member."""
+    member = make_member(guild, user_id=user_id)
+    member.display_name = f"member-{user_id}"
+    member.roles = []
+    member.add_roles = AsyncMock()
+    member.remove_roles = AsyncMock()
+    return member
+
+
+@pytest.mark.asyncio
+async def test_flush_grants_roles_to_members_reaching_hours(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """After the flush, members with enough minutes get the rule's role."""
+    await set_config(test_database, tracked_channels=TRACKED, role_rules=RULES)
+    war_id = await start_war(test_database)
+    await add_closed_session(test_database, war_id=war_id, user_id=USER_ID, minutes=120)
+    await add_closed_session(test_database, war_id=war_id, user_id=OTHER_USER_ID, minutes=119)
+    veteran = guild_member(mock_guild, USER_ID)
+    rookie = guild_member(mock_guild, OTHER_USER_ID)
+    mock_guild.get_member = MagicMock(
+        side_effect=lambda user_id: {USER_ID: veteran, OTHER_USER_ID: rookie}.get(user_id)
+    )
+    cog._war_ids[GUILD_ID] = war_id
+
+    await cog._flush_all()
+
+    veteran.add_roles.assert_awaited_once()
+    rookie.add_roles.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rule_with_tag_counts_only_that_tag(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """A tagged rule ignores minutes of other tags; a missing role is skipped."""
+    rules = [
+        {"tag": "logi", "min_hours": 1, "role": ROLE_ID},
+        {"tag": "", "min_hours": 1, "role": 999},
+    ]
+    await set_config(test_database, tracked_channels=TRACKED, role_rules=rules)
+    war_id = await start_war(test_database)
+    await add_closed_session(test_database, war_id=war_id, user_id=USER_ID, minutes=90, tag="front")
+    await add_closed_session(
+        test_database, war_id=war_id, user_id=OTHER_USER_ID, minutes=60, tag="logi"
+    )
+    front_only = guild_member(mock_guild, USER_ID)
+    logi = guild_member(mock_guild, OTHER_USER_ID)
+    mock_guild.get_member = MagicMock(
+        side_effect=lambda user_id: {USER_ID: front_only, OTHER_USER_ID: logi}.get(user_id)
+    )
+
+    await cog._apply_role_rules(guild=mock_guild, war_id=war_id)
+
+    front_only.add_roles.assert_not_awaited()
+    logi.add_roles.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_role_rules_without_rules_is_a_noop(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """No rules means no database read and no role change."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    with patch("discord_bot.activity.cog.role_sync.grant_role", AsyncMock()) as grant:
+        await cog._apply_role_rules(guild=mock_guild, war_id=1)
+    grant.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_war_start_takes_roles_back_when_configured(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """With removal on war start, every holder loses the role before counting begins."""
+    await set_config(
+        test_database,
+        tracked_channels=TRACKED,
+        role_rules=RULES,
+        role_removal=RoleRemoval.WAR_START,
+    )
+    war_id = await start_war(test_database)
+    holder = guild_member(mock_guild, USER_ID)
+    holder.roles = [role]
+    role.members = [holder]
+
+    await cog._on_war_started({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+
+    holder.remove_roles.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_war_start_keeps_roles_when_removal_is_elsewhere(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """With removal at war end or never, a war start leaves holders alone."""
+    await set_config(
+        test_database, tracked_channels=TRACKED, role_rules=RULES, role_removal=RoleRemoval.NEVER
+    )
+    war_id = await start_war(test_database)
+    holder = guild_member(mock_guild, USER_ID)
+    role.members = [holder]
+
+    await cog._on_war_started({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+
+    holder.remove_roles.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_war_end_takes_roles_back_or_grants_a_last_time(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """At war end the roles are removed when configured, otherwise evaluated once more."""
+    await set_config(
+        test_database,
+        tracked_channels=TRACKED,
+        role_rules=RULES,
+        role_removal=RoleRemoval.WAR_END,
+    )
+    war_id = await start_war(test_database)
+    await add_closed_session(test_database, war_id=war_id, user_id=USER_ID, minutes=120)
+    veteran = guild_member(mock_guild, USER_ID)
+    veteran.roles = [role]
+    role.members = [veteran]
+    mock_guild.get_member = MagicMock(return_value=veteran)
+
+    await cog._on_war_ended({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+    veteran.remove_roles.assert_awaited_once()
+    veteran.add_roles.assert_not_awaited()
+
+    await set_config(test_database, role_removal=RoleRemoval.NEVER)
+    cog._config_cache.invalidate(GUILD_ID)
+    veteran.roles = []
+    await cog._on_war_ended({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+    veteran.add_roles.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_war_end_for_unknown_or_disabled_guild_skips_roles(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Without the guild, or with the cog disabled, no role work happens."""
+    with patch.object(cog, "_apply_role_rules", AsyncMock()) as apply:
+        await cog._on_war_ended({"guild_id": 999, "war_id": 1, "name": "x"})
+        await set_config(test_database, enabled=False)
+        await cog._on_war_ended({"guild_id": GUILD_ID, "war_id": 1, "name": "x"})
+    apply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_take_roles_back_skips_deleted_roles(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """A rule pointing to a deleted role is ignored when taking roles back."""
+    await set_config(
+        test_database,
+        tracked_channels=TRACKED,
+        role_rules=[{"tag": "", "min_hours": 1, "role": 999}],
+        role_removal=RoleRemoval.WAR_END,
+    )
+    mock_guild.get_role = MagicMock(return_value=None)
+
+    assert await cog._take_roles_back(guild=mock_guild, moment=RoleRemoval.WAR_END) is True
+
+
+@pytest.mark.asyncio
+async def test_role_rules_change_reevaluates(
+    cog: ActivityCog, mock_guild: MagicMock, role: MagicMock, test_database: DatabaseService
+) -> None:
+    """Editing the rules applies them immediately to the active war."""
+    await set_config(test_database, tracked_channels=TRACKED, role_rules=RULES)
+    war_id = await start_war(test_database)
+    with patch.object(cog, "_apply_role_rules", AsyncMock()) as apply:
+        await cog.on_config_changed(mock_guild, [ConfigKey.ROLE_RULES])
+    apply.assert_awaited_once_with(guild=mock_guild, war_id=war_id)
+
+
+@pytest.mark.asyncio
+async def test_role_rules_change_without_war_does_nothing(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Without an active war there is nothing to evaluate."""
+    await set_config(test_database, tracked_channels=TRACKED, role_rules=RULES)
+    with patch.object(cog, "_apply_role_rules", AsyncMock()) as apply:
+        await cog.on_config_changed(mock_guild, [ConfigKey.ROLE_RULES])
+    apply.assert_not_awaited()

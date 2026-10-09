@@ -20,6 +20,8 @@ class ConfigKey(StrEnum):
 
     TRACKED_CHANNELS = "tracked_channels"
     COUNT_MUTED = "count_muted"
+    ROLE_RULES = "role_rules"
+    ROLE_REMOVAL = "role_removal"
 
 
 class TrackedChannelColumn(StrEnum):
@@ -27,6 +29,25 @@ class TrackedChannelColumn(StrEnum):
 
     CHANNEL = "channel"
     TAG = "tag"
+
+
+class RoleRuleColumn(StrEnum):
+    """Column keys of the activity role rules table."""
+
+    TAG = "tag"
+    MIN_HOURS = "min_hours"
+    ROLE = "role"
+
+
+class RoleRemoval(StrEnum):
+    """When the roles granted by the rules are taken back."""
+
+    NEVER = "never"
+    WAR_END = "war_end"
+    WAR_START = "war_start"
+
+
+MIN_HOURS_LOWER_BOUND = 1
 
 
 def validate_tracked_channels(value: Any) -> str | None:
@@ -50,6 +71,28 @@ def validate_tracked_channels(value: Any) -> str | None:
         if channel in seen:
             return f"Row {index}: the channel is already in the table"
         seen.add(channel)
+    return None
+
+
+def validate_role_rules(value: Any) -> str | None:
+    """Reject rules without a positive hour threshold or repeated for the same tag and role.
+
+    Args:
+        value (Any): Table rows as submitted
+
+    Returns:
+        str | None: Error message, or None when the rows are consistent
+    """
+    seen: set[tuple[str, Any]] = set()
+    for index, row in enumerate(value, start=1):
+        hours = row.get(RoleRuleColumn.MIN_HOURS)
+        if not isinstance(hours, int) or isinstance(hours, bool) or hours < MIN_HOURS_LOWER_BOUND:
+            return f"Row {index}: the minimum hours must be a whole number of at least 1"
+        tag = str(row.get(RoleRuleColumn.TAG) or "").strip().lower()
+        key = (tag, row.get(RoleRuleColumn.ROLE))
+        if key in seen:
+            return f"Row {index}: there is already a rule for this tag and role"
+        seen.add(key)
     return None
 
 
@@ -100,6 +143,61 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
             option_type=ConfigOptionType.BOOLEAN,
             default=True,
             group="Tracking",
+        ),
+        # ===== 2. ACTIVITY ROLES =====
+        ConfigOption(
+            key=ConfigKey.ROLE_RULES,
+            name="Activity role rules",
+            description=(
+                "Grant a role to members who reach a number of voice hours in the active "
+                "war. Leave the tag empty to count every tracked channel, or set one to "
+                "count only the channels with that tag. Rules are checked every "
+                f"{FLUSH_INTERVAL_MINUTES} minutes."
+            ),
+            option_type=ConfigOptionType.TABLE,
+            default=[],
+            columns=[
+                {
+                    "key": RoleRuleColumn.TAG,
+                    "name": "Tag",
+                    "type": "string",
+                    "required": False,
+                    "max_length": TAG_MAX_LENGTH,
+                },
+                {
+                    "key": RoleRuleColumn.MIN_HOURS,
+                    "name": "Minimum hours",
+                    "type": "integer",
+                    "required": True,
+                },
+                {
+                    "key": RoleRuleColumn.ROLE,
+                    "name": "Role to grant",
+                    "type": "role",
+                    "required": True,
+                    "manageable_only": True,
+                    "allow_duplicates": True,
+                },
+            ],
+            custom_validator=validate_role_rules,
+            group="Activity roles",
+        ),
+        ConfigOption(
+            key=ConfigKey.ROLE_REMOVAL,
+            name="Take the roles back",
+            description=(
+                "When the roles granted by the rules are removed from everyone who holds "
+                "them: never, when the war ends, or when the next war starts (so members "
+                "keep the role between wars)."
+            ),
+            option_type=ConfigOptionType.TEXT_CHOICE,
+            choices=[
+                ("Never", RoleRemoval.NEVER),
+                ("When the war ends", RoleRemoval.WAR_END),
+                ("When the next war starts", RoleRemoval.WAR_START),
+            ],
+            default=RoleRemoval.WAR_START,
+            group="Activity roles",
         ),
     ],
 )

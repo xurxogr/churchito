@@ -278,7 +278,8 @@
       "display_name": "Actividad",
       "description": "Cuenta el tiempo que los miembros pasan en canales de voz durante la guerra activa",
       "groups": {
-        "Tracking": "Seguimiento"
+        "Tracking": "Seguimiento",
+        "Activity roles": "Roles por actividad"
       },
       "options": {
         "tracked_channels": {
@@ -288,7 +289,26 @@
         "count_muted": {
           "name": "Contar a los silenciados",
           "description": "Seguir contando a un miembro silenciado (por sí mismo o por el servidor) que sigue escuchando. Si está apagado, el conteo se pausa mientras esté silenciado y se reanuda al quitarse el silencio. Un miembro ensordecido nunca cuenta, diga lo que diga esta opción."
+        },
+        "role_rules": {
+          "name": "Reglas de rol por actividad",
+          "description": "Otorga un rol a quienes alcancen un número de horas de voz en la guerra activa. Deja la etiqueta vacía para contar todos los canales seguidos, o pon una para contar solo los canales con esa etiqueta. Las reglas se comprueban cada 15 minutos."
+        },
+        "role_removal": {
+          "name": "Retirar los roles",
+          "description": "Cuándo se quitan los roles otorgados por las reglas a todos los que los tengan: nunca, al terminar la guerra, o al empezar la siguiente (así se conserva el rol entre guerras).",
+          "choices": {
+            "Never": "Nunca",
+            "When the war ends": "Al terminar la guerra",
+            "When the next war starts": "Al empezar la siguiente guerra"
+          }
         }
+      },
+      "columns": {
+        "channel": "Canal de voz",
+        "tag": "Etiqueta",
+        "min_hours": "Horas mínimas",
+        "role": "Rol a otorgar"
       }
     },
     "derived_roles": {

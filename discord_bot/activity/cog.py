@@ -14,12 +14,13 @@ from typing import Any, override
 import discord
 from discord.ext import commands, tasks
 
-from discord_bot.activity import tracking
+from discord_bot.activity import role_sync, roles, tracking
 from discord_bot.activity.config import (
     ACTIVITY_CONFIG_SCHEMA,
     COG_NAME,
     FLUSH_INTERVAL_MINUTES,
     ConfigKey,
+    RoleRemoval,
 )
 from discord_bot.activity.service import ActivityService
 from discord_bot.activity.tracking import OpenSession, Placement
@@ -328,6 +329,8 @@ class ActivityCog(commands.Cog):
         if guild is None:
             return
         self._war_ids[guild.id] = int(data["war_id"])
+        if await self._is_cog_enabled(guild.id):
+            await self._take_roles_back(guild=guild, moment=RoleRemoval.WAR_START)
         await self._resync_guild(guild)
 
     async def _on_war_ended(self, data: dict[str, Any]) -> None:
@@ -350,6 +353,11 @@ class ActivityCog(commands.Cog):
                 )
                 await session.commit()
         logger.info(f"Activity: war '{data.get('name')}' ended, {closed} session(s) closed")
+        guild = self.bot.get_guild(guild_id)
+        if guild is None or not await self._is_cog_enabled(guild.id):
+            return
+        if not await self._take_roles_back(guild=guild, moment=RoleRemoval.WAR_END):
+            await self._apply_role_rules(guild=guild, war_id=war_id)
 
     # ===== PERIODIC FLUSH =====
 
@@ -367,14 +375,67 @@ class ActivityCog(commands.Cog):
         """Refresh the minutes of the open sessions of every guild with a war."""
         now = datetime.now(UTC)
         for guild_id, war_id in list(self._war_ids.items()):
-            if not self._open.get(guild_id):
-                continue
             try:
-                async with self.bot.database.session() as session:
-                    await ActivityService(session).flush_open_sessions(war_id=war_id, now=now)
-                    await session.commit()
+                if self._open.get(guild_id):
+                    async with self.bot.database.session() as session:
+                        await ActivityService(session).flush_open_sessions(war_id=war_id, now=now)
+                        await session.commit()
+                guild = self.bot.get_guild(guild_id)
+                if guild is not None and await self._is_cog_enabled(guild_id):
+                    await self._apply_role_rules(guild=guild, war_id=war_id)
             except Exception as e:
                 logger.error(f"Activity: error flushing sessions of guild {guild_id}: {e}")
+
+    # ===== ACTIVITY ROLES =====
+
+    async def _apply_role_rules(self, *, guild: discord.Guild, war_id: int) -> None:
+        """Grant the configured roles to members who reached the hours of each rule.
+
+        Args:
+            guild (discord.Guild): Guild to evaluate
+            war_id (int): War whose minutes count
+        """
+        rules = roles.role_rules(await self._get_config(guild.id))
+        if not rules:
+            return
+        minutes_by_tag: dict[str | None, dict[int, int]] = {}
+        async with self.bot.database.session() as session:
+            service = ActivityService(session)
+            for tag in {rule.tag for rule in rules}:
+                minutes_by_tag[tag] = await service.minutes_by_user(war_id=war_id, tag=tag)
+        for rule in rules:
+            role = guild.get_role(rule.role_id)
+            if role is None:
+                logger.warning(f"[{guild.name}] Activity: role {rule.role_id} no longer exists")
+                continue
+            earned = roles.users_reaching(rule=rule, minutes_by_user=minutes_by_tag[rule.tag])
+            report = await role_sync.grant_role(guild=guild, role=role, user_ids=earned)
+            if report.changed or report.failed:
+                logger.info(
+                    f"[{guild.name}] Activity: '{role.name}' granted to {report.granted}, "
+                    f"{report.already} already had it, {report.failed} failed"
+                )
+
+    async def _take_roles_back(self, *, guild: discord.Guild, moment: RoleRemoval) -> bool:
+        """Remove every rule role from everyone, if the guild chose this moment for it.
+
+        Args:
+            guild (discord.Guild): Guild whose roles are taken back
+            moment (RoleRemoval): The moment being reached (war start or war end)
+
+        Returns:
+            bool: True when the roles were taken back at this moment
+        """
+        config = await self._get_config(guild.id)
+        if config.get(ConfigKey.ROLE_REMOVAL) != moment:
+            return False
+        for role_id in {rule.role_id for rule in roles.role_rules(config)}:
+            role = guild.get_role(role_id)
+            if role is None:
+                continue
+            removed = await role_sync.remove_role_from_everyone(guild=guild, role=role)
+            logger.info(f"[{guild.name}] Activity: '{role.name}' removed from {removed} member(s)")
+        return True
 
     # ===== CONFIG CHANGE CALLBACKS =====
 
@@ -411,6 +472,10 @@ class ActivityCog(commands.Cog):
         self._config_cache.invalidate(guild.id)
         if set(keys) & TRACKING_KEYS:
             await self._resync_guild(guild)
+        if ConfigKey.ROLE_RULES in keys and await self._is_cog_enabled(guild.id):
+            war_id = await self._active_war_id(guild.id)
+            if war_id is not None:
+                await self._apply_role_rules(guild=guild, war_id=war_id)
 
 
 async def setup(bot: DiscordBot) -> None:

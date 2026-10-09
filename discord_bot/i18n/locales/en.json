@@ -278,7 +278,8 @@
       "display_name": "Activity",
       "description": "Count the time members spend in voice channels during the active war",
       "groups": {
-        "Tracking": "Tracking"
+        "Tracking": "Tracking",
+        "Activity roles": "Activity roles"
       },
       "options": {
         "tracked_channels": {
@@ -288,7 +289,26 @@
         "count_muted": {
           "name": "Count muted members",
           "description": "Keep counting a member who is muted (by themselves or by the server) but still hears. When off, the count pauses while they are muted and resumes when they unmute. A deafened member never counts, whatever this option says."
+        },
+        "role_rules": {
+          "name": "Activity role rules",
+          "description": "Grant a role to members who reach a number of voice hours in the active war. Leave the tag empty to count every tracked channel, or set one to count only the channels with that tag. Rules are checked every 15 minutes."
+        },
+        "role_removal": {
+          "name": "Take the roles back",
+          "description": "When the roles granted by the rules are removed from everyone who holds them: never, when the war ends, or when the next war starts (so members keep the role between wars).",
+          "choices": {
+            "Never": "Never",
+            "When the war ends": "When the war ends",
+            "When the next war starts": "When the next war starts"
+          }
         }
+      },
+      "columns": {
+        "channel": "Voice channel",
+        "tag": "Tag",
+        "min_hours": "Minimum hours",
+        "role": "Role to grant"
       }
     },
     "derived_roles": {
