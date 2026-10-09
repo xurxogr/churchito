@@ -32,6 +32,7 @@ async def handle_start(
     cog: WarsCogHandlers,
     interaction: discord.Interaction,
     number: int,
+    faction: str,
     date: str | None,
 ) -> None:
     """Start a war, announce it and publish ``WAR_STARTED``.
@@ -45,6 +46,7 @@ async def handle_start(
         cog (WarsCogHandlers): Wars cog.
         interaction (discord.Interaction): Discord interaction.
         number (int): Official war number.
+        faction (str): Faction the guild plays in this war.
         date (str | None): Start date as typed by the user, or None for now.
     """
     authorized = await authorize_command(
@@ -64,7 +66,11 @@ async def handle_start(
         service = WarService(session)
         try:
             war, created = await service.start_war(
-                guild_id=guild.id, number=number, started_by=member.id, started_at=started_at
+                guild_id=guild.id,
+                number=number,
+                faction=faction,
+                started_by=member.id,
+                started_at=started_at,
             )
         except WarDateInFutureError as e:
             await reply(

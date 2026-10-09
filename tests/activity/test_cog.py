@@ -50,7 +50,7 @@ async def start_war(db: DatabaseService, *, number: int = 1) -> int:
     """Create an active war for the test guild and return its ID."""
     async with db.session() as session:
         result = await WarService(session).start_war(
-            guild_id=GUILD_ID, number=number, started_by=USER_ID
+            guild_id=GUILD_ID, number=number, faction="Warden", started_by=USER_ID
         )
         await session.commit()
         return result.war.id

@@ -149,17 +149,19 @@ class WarService:
         *,
         guild_id: int,
         number: int,
+        faction: str,
         started_by: int,
         started_at: datetime | None = None,
     ) -> WarStart:
         """Open a new war in a guild, or correct the start of the active one.
 
         Starting the number of the active war again with an explicit date
-        moves its start to that date instead of failing.
+        moves its start to that date, and sets its faction, instead of failing.
 
         Args:
             guild_id (int): Guild ID
             number (int): Official war number, above every war recorded so far
+            faction (str): Faction the guild plays in this war
             started_by (int): Discord user ID of whoever started it
             started_at (datetime | None): Start instant; defaults to now
 
@@ -179,6 +181,7 @@ class WarService:
         if active is not None:
             if active.number == number and started_at is not None:
                 active.started_at = start
+                active.faction = faction
                 await self._session.flush()
                 logger.info(f"[{guild_id}] War {number} start moved to {start} by {started_by}")
                 return WarStart(war=active, created=False)
@@ -192,6 +195,7 @@ class WarService:
             guild_id=guild_id,
             name=war_name(number),
             number=number,
+            faction=faction,
             started_by=started_by,
             started_at=start,
         )

@@ -20,7 +20,11 @@ T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 async def _war(session: AsyncSession, *, guild_id: int = GUILD, number: int = 120) -> int:
     """Start a war and return its id."""
     war, _ = await WarService(session).start_war(
-        guild_id=guild_id, number=number, started_by=USER, started_at=T0 - timedelta(days=1)
+        guild_id=guild_id,
+        number=number,
+        faction="Warden",
+        started_by=USER,
+        started_at=T0 - timedelta(days=1),
     )
     return war.id
 

@@ -65,7 +65,7 @@ class WarsCog(GuildCommandCog):
         super().__init__(bot=bot, cog_name=COG_NAME, label="wars")
         # One lock per guild so start/end never race each other
         self._guild_locks = KeyedLocks()
-        # Game each guild's group was built for (its factions are the winner choices)
+        # Game each guild's group was built for (its factions are the command choices)
         self._registered_games: dict[int, Game] = {}
 
     # ===== DYNAMIC COMMAND REGISTRATION =====
@@ -100,7 +100,7 @@ class WarsCog(GuildCommandCog):
         if old_name:
             await self._unregister_guild_commands(guild)
 
-        self._add_start_command(group)
+        self._add_start_command(group=group, game=game)
         self._add_end_command(group=group, game=game)
         self._add_status_command(group)
 
@@ -121,24 +121,30 @@ class WarsCog(GuildCommandCog):
         async with self.bot.database.session() as session:
             return await ConfigService(session).get_game(guild_id)
 
-    def _add_start_command(self, group: app_commands.Group) -> None:
+    def _add_start_command(self, *, group: app_commands.Group, game: Game) -> None:
         """Add the ``start`` subcommand to the group.
 
         Args:
             group (app_commands.Group): War command group.
+            game (Game): Game the guild plays; its factions are the faction choices.
         """
 
         @group.command(name="start", description="Start a new war")
         @app_commands.describe(
             number="Official war number (must be above the last recorded war)",
+            faction="Faction the guild plays in this war",
             date=f"Start date, {WAR_DATE_FORMAT_HINT}; defaults to now",
         )
+        @app_commands.choices(faction=faction_choices(game))
         async def start_cmd(
             interaction: discord.Interaction,
             number: app_commands.Range[int, 1],
+            faction: app_commands.Range[str, 1, FACTION_MAX_LENGTH],
             date: app_commands.Range[str, 1, DATE_ARGUMENT_MAX_LENGTH] | None = None,
         ) -> None:
-            await self._handle_start(interaction=interaction, number=number, date=date)
+            await self._handle_start(
+                interaction=interaction, number=number, faction=faction, date=date
+            )
 
     def _add_end_command(self, *, group: app_commands.Group, game: Game) -> None:
         """Add the ``end`` subcommand to the group.
@@ -175,16 +181,19 @@ class WarsCog(GuildCommandCog):
     # ===== COMMAND HANDLERS (see wars.handlers) =====
 
     async def _handle_start(
-        self, *, interaction: discord.Interaction, number: int, date: str | None
+        self, *, interaction: discord.Interaction, number: int, faction: str, date: str | None
     ) -> None:
         """Start a war.
 
         Args:
             interaction (discord.Interaction): Discord interaction.
             number (int): Official war number.
+            faction (str): Faction the guild plays in this war.
             date (str | None): Start date as typed, or None for now.
         """
-        await handle_start(cog=self, interaction=interaction, number=number, date=date)
+        await handle_start(
+            cog=self, interaction=interaction, number=number, faction=faction, date=date
+        )
 
     async def _handle_end(
         self, *, interaction: discord.Interaction, winner_faction: str, date: str | None
