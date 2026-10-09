@@ -7,7 +7,11 @@ import time
 import httpx
 
 from discord_bot.common.utils.shared_http_client import SharedAsyncClient
-from discord_bot.verification.models import VerificationAPIResponse, VerificationAPIResult
+from discord_bot.verification.models import (
+    VerificationAPIResponse,
+    VerificationAPIResult,
+    WarSyncResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -205,3 +209,67 @@ async def call_verification_api(
             status_code=0,
             error_message=str(e),
         )
+
+
+def _parse_sync_response(response: httpx.Response) -> WarSyncResult:
+    """Turn the HTTP answer of the sync endpoint into a result.
+
+    Args:
+        response (httpx.Response): Answer of the sync endpoint.
+
+    Returns:
+        WarSyncResult: Parsed outcome; a non-200 status or a malformed body fails it.
+    """
+    status_code = response.status_code
+    if status_code != 200:
+        return WarSyncResult(
+            success=False,
+            status_code=status_code,
+            error_message=response.text[:500],
+        )
+    try:
+        data = response.json()
+        return WarSyncResult(
+            success=bool(data.get("success", False)),
+            status_code=status_code,
+            war_number=data.get("war_number"),
+            war_day=data.get("war_day"),
+            error_message=None if data.get("success") else "API reported sync failure",
+        )
+    except (ValueError, AttributeError) as e:
+        return WarSyncResult(
+            success=False,
+            status_code=status_code,
+            error_message=f"Invalid sync response: {e}",
+        )
+
+
+async def sync_war(
+    url: str,
+    api_key: str,
+    timeout_seconds: int = 30,
+    label: str = "war sync",
+) -> WarSyncResult:
+    """Ask the verification API to refresh its war state from the game servers.
+
+    Args:
+        url (str): Sync endpoint URL (``POST``).
+        api_key (str): API key sent as ``X-API-Key``; empty sends no header.
+        timeout_seconds (int): Request timeout in seconds. Defaults to 30.
+        label (str): Context prefix for log lines. Defaults to "war sync".
+
+    Returns:
+        WarSyncResult: Outcome of the call, never raises on HTTP errors.
+    """
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["X-API-Key"] = api_key
+
+    try:
+        t0 = time.perf_counter()
+        response = await _get_client().post(url, headers=headers, timeout=timeout_seconds)
+        logger.debug(f"[{label}] Sync API call took {time.perf_counter() - t0:.2f}s")
+        return _parse_sync_response(response)
+    except httpx.HTTPError as e:
+        logger.error(f"[{label}] Error calling war sync API: {e}")
+        return WarSyncResult(success=False, status_code=0, error_message=str(e))

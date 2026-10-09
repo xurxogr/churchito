@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands, tasks
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.enums.event_type import EventType
 from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
@@ -19,6 +20,7 @@ from discord_bot.verification import (
     health,
     member_events,
     screenshot_timer,
+    war_sync,
 )
 from discord_bot.verification.api_client import close_client
 from discord_bot.verification.config import COG_NAME, VERIFICATION_CONFIG_SCHEMA
@@ -42,6 +44,9 @@ from discord_bot.verification.panel import (
 from discord_bot.verification.service import VerificationService
 from discord_bot.verification.steam_client import close_client as close_steam_client
 from discord_bot.verification.views import VerificationPanelView
+
+# Events after which the verification API must re-check which war is live
+WAR_EVENT_TYPES = (EventType.WAR_STARTED, EventType.WAR_ENDED)
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +110,10 @@ class VerificationCog(commands.Cog):
         """Register persistent views and restore state when loading the cog."""
         self.bot.add_view(VerificationPanelView())
 
+        # Re-sync the verification API whenever any guild starts or ends a war
+        for event_type in WAR_EVENT_TYPES:
+            self.bot.event_bus.subscribe(event_type=event_type, handler=self._on_war_changed)
+
         # Restore pending verifications from the database
         await self._restore_pending_verifications()
 
@@ -117,9 +126,20 @@ class VerificationCog(commands.Cog):
         """Restore screenshot timers for pending verifications."""
         await screenshot_timer.restore_pending_verifications(cog=self)
 
+    async def _on_war_changed(self, data: dict[str, Any]) -> None:
+        """Forward a war started/ended event to the verification API sync.
+
+        Args:
+            data (dict[str, Any]): Event payload emitted by the wars cog.
+        """
+        await war_sync.on_war_changed(cog=self, data=data)
+
     @override
     async def cog_unload(self) -> None:
         """Stop tasks when unloading the cog."""
+        for event_type in WAR_EVENT_TYPES:
+            self.bot.event_bus.unsubscribe(event_type=event_type, handler=self._on_war_changed)
+
         if self._health_check_started:
             self.health_check_loop.cancel()
             self._health_check_started = False

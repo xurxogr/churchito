@@ -2,6 +2,9 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+VERIFY_PATH_SUFFIX = "/verify"
+SYNC_PATH_SUFFIX = "/sync"
+
 
 class VerificationSettings(BaseModel):
     """Configuration for external verification service."""
@@ -20,14 +23,36 @@ class VerificationSettings(BaseModel):
         gt=0,
         le=120,
     )
+    sync_url: str = Field(
+        description=(
+            "War sync endpoint URL (POST). Empty derives it from api_url by replacing "
+            "the trailing '/verify' with '/sync'"
+        ),
+        default="",
+    )
 
     model_config = ConfigDict(
         extra="forbid",
         json_schema_extra={
             "example": {
-                "api_url": "https://api.example.com/verify",
+                "api_url": "https://api.example.com/foxhole/verify",
                 "api_key": "your-api-key",
                 "api_timeout": 30,
+                "sync_url": "",
             }
         },
     )
+
+    def resolved_sync_url(self) -> str:
+        """The URL to notify when a war starts or ends.
+
+        Returns:
+            str: ``sync_url`` when set, the ``/sync`` sibling of ``api_url`` when
+                that ends in ``/verify``, or an empty string when neither applies.
+        """
+        if self.sync_url:
+            return self.sync_url
+        verify_url = self.api_url.rstrip("/")
+        if verify_url.endswith(VERIFY_PATH_SUFFIX):
+            return verify_url[: -len(VERIFY_PATH_SUFFIX)] + SYNC_PATH_SUFFIX
+        return ""

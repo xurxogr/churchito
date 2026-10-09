@@ -4,12 +4,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import discord
 import pytest
 
 from discord_bot.bot import DiscordBot
+from discord_bot.common.enums.event_type import EventType
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
 from discord_bot.common.utils import delete_message, has_any_role
@@ -46,6 +47,7 @@ def mock_discord_bot(test_database: DatabaseService) -> MagicMock:
     bot.add_view = MagicMock()
     bot.get_guild = MagicMock(return_value=None)
     bot.wait_until_ready = AsyncMock()
+    bot.event_bus = MagicMock()
     # Mock settings for verification API
     bot.settings = MagicMock()
     bot.settings.verification = MagicMock()
@@ -5144,6 +5146,44 @@ class TestCogLifecycle:
         mock_discord_bot.add_view.assert_called_once()
         cog.health_check_loop.start.assert_called_once()
         assert cog._health_check_started is True
+
+    async def test_cog_load_subscribes_to_war_events(self, mock_discord_bot: MagicMock) -> None:
+        """Test that cog_load listens for war started/ended events."""
+        cog = VerificationCog(mock_discord_bot)
+        cog.health_check_loop = MagicMock()
+
+        await cog.cog_load()
+
+        assert mock_discord_bot.event_bus.subscribe.call_args_list == [
+            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_changed),
+            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_changed),
+        ]
+
+    async def test_cog_unload_unsubscribes_from_war_events(
+        self, mock_discord_bot: MagicMock
+    ) -> None:
+        """Test that cog_unload stops listening for war events."""
+        cog = VerificationCog(mock_discord_bot)
+
+        with patch("discord_bot.verification.cog.close_client", new_callable=AsyncMock):
+            await cog.cog_unload()
+
+        assert mock_discord_bot.event_bus.unsubscribe.call_args_list == [
+            call(event_type=EventType.WAR_STARTED, handler=cog._on_war_changed),
+            call(event_type=EventType.WAR_ENDED, handler=cog._on_war_changed),
+        ]
+
+    async def test_on_war_changed_delegates_to_war_sync(self, mock_discord_bot: MagicMock) -> None:
+        """Test that the bound handler forwards the payload to the sync module."""
+        cog = VerificationCog(mock_discord_bot)
+        payload = {"guild_id": 1, "name": "War 1"}
+
+        with patch(
+            "discord_bot.verification.cog.war_sync.on_war_changed", new_callable=AsyncMock
+        ) as handler:
+            await cog._on_war_changed(payload)
+
+        handler.assert_awaited_once_with(cog=cog, data=payload)
 
     async def test_cog_unload_stops_health_check(self, mock_discord_bot: MagicMock) -> None:
         """Test that cog_unload stops health check."""

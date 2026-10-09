@@ -2,14 +2,15 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from discord_bot.verification import api_client
-from discord_bot.verification.api_client import call_verification_api
-from discord_bot.verification.models import VerificationAPIResponse
+from discord_bot.verification.api_client import call_verification_api, sync_war
+from discord_bot.verification.models import VerificationAPIResponse, WarSyncResult
 
 
 class TestVerificationAPIResponse:
@@ -427,3 +428,108 @@ class TestCallVerificationApi:
         assert result.status_code == 0
         assert result.error_message is not None
         assert "Unexpected error" in result.error_message
+
+
+class TestSyncWar:
+    """Tests for sync_war."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_shared_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Start each test without a cached shared client."""
+        monkeypatch.setattr(api_client._shared_client, "_client", None)
+
+    @staticmethod
+    def _patched_client(handler: Any) -> Any:
+        """Patch the shared httpx client with a mock transport."""
+        real_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return patch(
+            "discord_bot.verification.api_client.httpx.AsyncClient", return_value=real_client
+        )
+
+    async def test_success_posts_with_api_key(self) -> None:
+        """Test that a successful sync returns the war the API now holds."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "war_number": 124,
+                    "war_day": 12,
+                    "war_hour": 3,
+                    "war_minute": 7,
+                    "start_time": "2026-09-27T10:00:00Z",
+                },
+            )
+
+        with self._patched_client(handler):
+            result = await sync_war(url="https://api.example.com/foxhole/sync", api_key="k")
+
+        assert result == WarSyncResult(success=True, status_code=200, war_number=124, war_day=12)
+        assert seen[0].method == "POST"
+        assert seen[0].headers["X-API-Key"] == "k"
+
+    async def test_empty_api_key_sends_no_header(self) -> None:
+        """Test that an empty key does not add the X-API-Key header."""
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"success": True, "war_number": 1})
+
+        with self._patched_client(handler):
+            await sync_war(url="https://api.example.com/foxhole/sync", api_key="")
+
+        assert "X-API-Key" not in seen[0].headers
+
+    async def test_api_reports_failure(self) -> None:
+        """Test that success=false in the body fails the sync."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"success": False, "war_number": None})
+
+        with self._patched_client(handler):
+            result = await sync_war(url="https://api.example.com/foxhole/sync", api_key="k")
+
+        assert result.success is False
+        assert result.status_code == 200
+        assert result.error_message == "API reported sync failure"
+
+    async def test_http_error_status(self) -> None:
+        """Test that a non-200 status fails with the body as the message."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, text="Invalid API key")
+
+        with self._patched_client(handler):
+            result = await sync_war(url="https://api.example.com/foxhole/sync", api_key="bad")
+
+        assert result.success is False
+        assert result.status_code == 401
+        assert result.error_message == "Invalid API key"
+
+    async def test_invalid_json_body(self) -> None:
+        """Test that a non-JSON 200 answer fails the sync."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="not json")
+
+        with self._patched_client(handler):
+            result = await sync_war(url="https://api.example.com/foxhole/sync", api_key="k")
+
+        assert result.success is False
+        assert result.error_message is not None
+        assert "Invalid sync response" in result.error_message
+
+    async def test_request_error(self) -> None:
+        """Test that a transport failure returns status 0."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("boom")
+
+        with self._patched_client(handler):
+            result = await sync_war(url="https://api.example.com/foxhole/sync", api_key="k")
+
+        assert result == WarSyncResult(success=False, status_code=0, error_message="boom")
