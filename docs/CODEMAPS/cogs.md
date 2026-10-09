@@ -15,6 +15,8 @@ Flow: panel button → `handlers/start.py` (request + DM) → user DMs screensho
 - Loop: `health_check_loop` (1 min, checks in `health.py`); timers: `screenshot_timer.py`
 - Wars: `war_sync.py` POSTs API sync URL; `war_state.py` toggles `verification_enabled` when `follow_war_state`
 - Config split in `config_schema/` (general, panel, regular, ally, api, steam, mod_panel, mod_messages, user_messages)
+- Game (`screenshots.py`): Foxhole 2 screenshots + OCR; Anvil 1 screenshot, no OCR → pending_review (manual).
+  Texts use `{screenshot_count}`. Faction choices follow the game; shard options and `{shard*}` placeholders Foxhole only
 
 ## purge/
 Commands: `/purge_war`, `/purge_global` (names configurable).
@@ -24,7 +26,7 @@ restore, expire, execute, retention) → `execution.py` → `phases/` cleaning �
 Status: pending → authorized → executed | failed; expired; cancel_pending → cancelled. Type: war_end | global.
 
 ## stockpile/
-Commands: `/stockpile_add|show|delete|edit` (configurable), hex/city/name autocomplete (`autocomplete.py`, `common/utils/game_data.py`).
+Foxhole only. Commands: `/stockpile_add|show|delete|edit` (configurable), hex/city/name autocomplete (`autocomplete.py`, `common/utils/game_data.py`).
 `handlers/{add,show,delete,edit}.py` → `service.py`; `pinned.py` keeps one listing message; `notifications.py` posts changes.
 Listener: on_guild_role_delete (prunes view_roles).
 
@@ -42,7 +44,9 @@ on_member_update applies rules; `sync_loop` + `GuildScheduler` reconciles every 
 on_member_update + 1-min loop for full-guild syncs; `service.py` pure nickname calculation from role prefixes.
 
 ## wars/ (GuildCommandCog)
-Group `/war` (configurable, default `war`): `start [number] [faction] [date]`, `end [winner] [date]`, `status`.
+Group `/war` (configurable, default `war`): `start <number> <faction> [date]`, `end <winner> [date]`, `status`.
+Faction/winner choices = the guild's game factions (`_add_start_command(group, game)`; re-registered on game change).
+`War.faction` is the faction played that war, independent of verification's required faction.
 Gate: configured roles (`handlers/common.authorize_command`). `service.py:WarService` start_war/end_war/get_active_war.
 Rules: one active war per guild, number must increase, dates not in future, end ≥ start (`exceptions.py`).
 Emits WAR_STARTED/WAR_ENDED (`events.py`); announcements via `notifications.py` + templates in config.

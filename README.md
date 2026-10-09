@@ -17,6 +17,7 @@ Discord bot with user verification system, role management, stockpile tracking, 
 - **Derived Roles** - Role rules (implies, requires, incompatible) applied on member updates
 - **Wars** - `/war start|end|status` with announcements and war events for other modules
 - **Activity** - Voice time per war in tracked channels, with roles granted by voice hours
+- **Game per Server** - Foxhole, Anvil or none; modules, options and faction choices follow it
 - **Web Dashboard** - FastAPI-based configuration interface with OAuth2 authentication
 - **Database** - Async SQLAlchemy 2.0 (SQLite or PostgreSQL)
 - **Clean Architecture** - Framework-agnostic services, thin cogs
@@ -124,6 +125,9 @@ Screenshot-based user verification system:
 - Optional OCR API integration for automatic verification
   - Per-reason auto-rejection toggles (6 configurable rejection reasons)
   - Check faction, shard, regiment, name matching, screenshot age, API validity
+- Foxhole: 2 screenshots read by the OCR API; Anvil: 1 screenshot reviewed by moderators
+  (the OCR only reads Foxhole). Messages use `{screenshot_count}`
+- Faction choices follow the server's game; shard options only exist on Foxhole (LIVE or none)
 - User verification history
 - Pending verification tracker
 - Race condition protection for rapid interaction clicks
@@ -139,7 +143,7 @@ Bulk user and role management:
 
 ### Stockpile
 
-Inventory and stockpile management:
+Inventory and stockpile management (Foxhole only):
 
 - Create, update, and delete stockpiles with commands
 - Display stockpiles in formatted embeds
@@ -174,7 +178,9 @@ Role rules evaluated on every member update:
 
 War lifecycle per server, behind configurable roles:
 
-- `/war start [number] [faction] [date]`, `/war end [winner] [date]`, `/war status` (group name configurable)
+- `/war start <number> <faction> [date]`, `/war end <winner> [date]`, `/war status` (group name configurable)
+- Faction and winner choices are the factions of the server's game; the war faction is independent of
+  the faction required by Verification
 - One active war per server; war numbers must increase and dates cannot be in the future
 - Configurable announcements
 - Emits war start and end events used by Verification (enable on start, API sync) and Activity
@@ -193,6 +199,7 @@ Administration interface at `http://localhost:8000`:
 
 - Discord OAuth2 authentication
 - Per-server module configuration
+- Per-server game: switches off the modules the game doesn't support and hides the options it doesn't use
 - Embed editor with preview
 - Role and channel management
 

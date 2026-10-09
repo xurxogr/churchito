@@ -48,3 +48,5 @@ discord_bot/
 - `/war start|end` emit events → verification syncs OCR API + optional `follow_war_state`; activity opens/closes voice tracking
 - New tables: `wars`, `war_participants`, `voice_sessions`
 - TABLE option columns gain `voice_channel` type
+- Per-guild game (none/Foxhole/Anvil): cogs, options, choices and placeholders follow it (architecture.md)
+- `/war start` requires number + faction; Anvil verification asks 1 screenshot and skips the OCR

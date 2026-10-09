@@ -39,6 +39,9 @@ form str ─► config_forms.convert_form_value (int/JSON/table/embed; ID cols �
          ─► ConfigService.set_value(s) → commit
          ─► cog_notifications.notify_cog_config_changed (error ⇒ "Saved, but…")
 ```
+Game: options shown/validated via `schema.options_for_game` (`game_cogs.game_for_schema`); saving the bot
+`game` runs `apply_game_change` (switch off unsupported cogs, notify game-dependent cogs); toggling on a cog
+the game doesn't support is refused (`is_blocked_by_game`).
 Panels: `panel_forms.py` parses snowflakes, role mappings, required roles.
 
 ## View Builders (web/views/cog_settings.py)

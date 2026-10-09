@@ -20,7 +20,9 @@ Dev: pytest (+asyncio, cov, xdist), mypy, ruff 0.15.20, pre-commit, vulture, pip
 Discord Gateway/REST ── discord.py (Intents.default + members, message_content, emojis_and_stickers)
 Discord OAuth2       ── web/auth/oauth.py  (discord.com/api/v10, /oauth2/authorize, /oauth2/token)
 Verification OCR API ── verification/api_client.py
-                        call_verification_api (screenshots → player info, X-API-Key)
+                        call_verification_api (2 screenshots → player info, X-API-Key)
+                        Foxhole only (`screenshots.OCR_GAMES`); no game param yet.
+                        Anvil support needs OCR work first, then add it to OCR_GAMES
                         sync_war  (POST resolved_sync_url on WAR_STARTED/ENDED)
 Steam Community      ── verification/steam_client.py check_steam_profile_private
 ```

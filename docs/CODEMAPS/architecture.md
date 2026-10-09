@@ -49,6 +49,14 @@ Option types: string, textarea, integer, boolean, channel, role, channel_list, r
 text_choice, table (cols: string/textarea/integer/boolean/choice/role/channel/voice_channel), embed, embed_sections.
 `get_locked_options()` on a cog greys out options in the dashboard.
 
+## Game per Guild (common/enums/game.py)
+`Game` none | foxhole | anvil, stored in bot settings (`bot`/`game`, default Foxhole) → `ConfigService.get_game`.
+- Cog: `CogConfigSchema.games` → `supports_game`; unsupported cogs are switched off on game change
+  (`web/game_cogs.py:apply_game_change`) and can't be enabled. Stockpile = Foxhole; verification, wars = both; the rest = any game.
+- Option: `ConfigOption.games` (hide), `choices_by_game`, `placeholder_games` → `for_game(game)`;
+  `schema.options_for_game` (dashboard) · `effective_config` (cogs read defaults for values the game doesn't fit;
+  stored values kept). `Faction.for_game(game)`: Warden/Colonial · Remnants/Ancients/Pagans.
+
 ## Cog Lifecycle Hooks (convention)
 `cog_load/cog_unload` (subscribe bus, start loops) · `on_ready` → `_start` ·
 `on_guild_join/remove` · `on_cog_toggled(guild, enabled)` · `on_config_changed(guild, keys)`.
