@@ -14,6 +14,7 @@ from sqlalchemy import select
 from discord_bot.common.core import AppSettings
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.models import Guild as GuildModel
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
@@ -29,11 +30,11 @@ logger = logging.getLogger(__name__)
 # recovery and the rest ride on it.
 COMMAND_RECOVERY_COOLDOWN = 300.0
 
-# Bot configuration schema (admin permissions)
+# Bot configuration schema (admin permissions, game)
 BOT_CONFIG_SCHEMA = CogConfigSchema(
     cog_name="bot",
     display_name="Bot",
-    description="General bot settings and admin permissions",
+    description="General bot settings, admin permissions and game",
     icon="🤖",
     toggleable=False,
     options=[
@@ -46,6 +47,22 @@ BOT_CONFIG_SCHEMA = CogConfigSchema(
             ),
             option_type=ConfigOptionType.ROLE_LIST,
             default=[],
+        ),
+        ConfigOption(
+            key="game",
+            name="Game",
+            description=(
+                "Game this server plays. It decides game-specific behaviour such as "
+                "the verification screenshots and the factions offered."
+            ),
+            option_type=ConfigOptionType.TEXT_CHOICE,
+            choices=[
+                ("None", Game.NONE),
+                ("Foxhole", Game.FOXHOLE),
+                ("Anvil", Game.ANVIL),
+            ],
+            # Foxhole is what every existing guild already runs
+            default=Game.FOXHOLE,
         ),
     ],
 )

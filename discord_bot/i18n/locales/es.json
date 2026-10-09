@@ -381,11 +381,20 @@
     },
     "bot": {
       "display_name": "Bot",
-      "description": "Configuración general del bot y permisos de administración",
+      "description": "Configuración general del bot, permisos de administración y juego",
       "options": {
         "admin_roles": {
           "name": "Roles de administrador",
           "description": "Roles que pueden configurar el bot desde el panel web. El usuario que invitó al bot y el propietario del servidor siempre tienen acceso."
+        },
+        "game": {
+          "name": "Juego",
+          "description": "Juego al que juega este servidor. Decide el comportamiento propio de cada juego, como las capturas de la verificación y las facciones disponibles.",
+          "choices": {
+            "None": "Ninguno",
+            "Foxhole": "Foxhole",
+            "Anvil": "Anvil"
+          }
         }
       }
     },

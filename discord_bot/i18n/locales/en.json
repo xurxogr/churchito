@@ -381,11 +381,20 @@
     },
     "bot": {
       "display_name": "Bot",
-      "description": "General bot settings and admin permissions",
+      "description": "General bot settings, admin permissions and game",
       "options": {
         "admin_roles": {
           "name": "Admin roles",
           "description": "Roles that can configure the bot from the web panel. The user who invited the bot and the server owner always have access."
+        },
+        "game": {
+          "name": "Game",
+          "description": "Game this server plays. It decides game-specific behaviour such as the verification screenshots and the factions offered.",
+          "choices": {
+            "None": "None",
+            "Foxhole": "Foxhole",
+            "Anvil": "Anvil"
+          }
         }
       }
     },
