@@ -35,7 +35,8 @@
     "purge": true,
     "stockpile": true,
     "roles": true,
-    "derived_roles": true
+    "derived_roles": true,
+    "wars": true
   },
   "health": {
     "interval_minutes": 60,

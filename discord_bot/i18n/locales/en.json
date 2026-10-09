@@ -181,6 +181,74 @@
     }
   },
   "cogs": {
+    "wars": {
+      "display_name": "Wars",
+      "description": "Mark when a war starts and ends; other features count time within the active war",
+      "groups": {
+        "General": "General",
+        "Permissions": "Permissions",
+        "Notifications": "Notifications",
+        "Responses": "Responses",
+        "Error Messages": "Error Messages"
+      },
+      "options": {
+        "command_name": {
+          "name": "Command name",
+          "description": "Name of the war command group (without slash): /<name> start, end, status"
+        },
+        "manage_roles": {
+          "name": "Roles that can start and end wars",
+          "description": "Only users with these roles can run the start and end commands. Anyone can check the status."
+        },
+        "notification_channel": {
+          "name": "Notification channel",
+          "description": "Channel announced when a war starts or ends. Leave empty to disable."
+        },
+        "started_notification": {
+          "name": "War started announcement",
+          "description": "Embed sent to the notification channel when a war starts"
+        },
+        "ended_notification": {
+          "name": "War ended announcement",
+          "description": "Embed sent to the notification channel when a war ends"
+        },
+        "start_success_text": {
+          "name": "Start response",
+          "description": "Ephemeral message shown to the user after starting a war",
+          "default": "War **{name}** started."
+        },
+        "end_success_text": {
+          "name": "End response",
+          "description": "Ephemeral message shown to the user after ending a war",
+          "default": "War **{name}** ended after {duration}."
+        },
+        "status_active_text": {
+          "name": "Status: active war",
+          "description": "Message shown by the status command while a war is active",
+          "default": "**{name}** is active since {started_at_relative} ({duration})."
+        },
+        "status_none_text": {
+          "name": "Status: no active war",
+          "description": "Message shown by the status command when no war is active",
+          "default": "There is no active war."
+        },
+        "already_active_text": {
+          "name": "War already active",
+          "description": "Message when starting a war while another one is active",
+          "default": "**{name}** is still active. End it before starting a new war."
+        },
+        "no_active_war_text": {
+          "name": "No active war",
+          "description": "Message when ending a war while none is active",
+          "default": "There is no active war to end."
+        },
+        "no_permission_text": {
+          "name": "No permission",
+          "description": "Message when the user lacks permission to start or end wars",
+          "default": "You don't have permission to perform this action."
+        }
+      }
+    },
     "derived_roles": {
       "display_name": "Derived Roles",
       "description": "Automatic role dependencies: grant, require, or forbid roles based on other roles",

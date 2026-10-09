@@ -19,7 +19,12 @@ class TestCogsSettings:
     def test_disabled_cogs_are_left_out(self) -> None:
         """Only the cogs left on are returned, in load order."""
         settings = CogsSettings(
-            verification=False, autoname=False, purge=False, roles=False, derived_roles=False
+            verification=False,
+            autoname=False,
+            purge=False,
+            roles=False,
+            derived_roles=False,
+            wars=False,
         )
 
         assert settings.enabled_extensions() == ("discord_bot.stockpile.cog",)

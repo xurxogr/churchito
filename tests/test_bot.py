@@ -817,6 +817,7 @@ async def test_bot_load_cogs_skips_cogs_disabled_in_config(
             "discord_bot.purge.cog",
             "discord_bot.stockpile.cog",
             "discord_bot.roles.cog",
+            "discord_bot.wars.cog",
         ]
         skipped = [str(call) for call in mock_logger.info.call_args_list if "disabled" in str(call)]
         assert len(skipped) == 3

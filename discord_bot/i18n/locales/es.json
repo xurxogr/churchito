@@ -181,6 +181,74 @@
     }
   },
   "cogs": {
+    "wars": {
+      "display_name": "Guerras",
+      "description": "Marca cuándo empieza y termina una guerra; otras funciones cuentan el tiempo dentro de la guerra activa",
+      "groups": {
+        "General": "General",
+        "Permissions": "Permisos",
+        "Notifications": "Notificaciones",
+        "Responses": "Respuestas",
+        "Error Messages": "Mensajes de Error"
+      },
+      "options": {
+        "command_name": {
+          "name": "Nombre del comando",
+          "description": "Nombre del grupo de comandos de guerra (sin barra): /<nombre> start, end, status"
+        },
+        "manage_roles": {
+          "name": "Roles que pueden iniciar y terminar guerras",
+          "description": "Solo usuarios con estos roles pueden usar los comandos start y end. Cualquiera puede consultar el estado."
+        },
+        "notification_channel": {
+          "name": "Canal de notificaciones",
+          "description": "Canal donde se anuncia el inicio y el fin de cada guerra. Deja vacío para deshabilitar."
+        },
+        "started_notification": {
+          "name": "Anuncio de inicio de guerra",
+          "description": "Embed enviado al canal de notificaciones cuando empieza una guerra"
+        },
+        "ended_notification": {
+          "name": "Anuncio de fin de guerra",
+          "description": "Embed enviado al canal de notificaciones cuando termina una guerra"
+        },
+        "start_success_text": {
+          "name": "Respuesta al iniciar",
+          "description": "Mensaje efímero mostrado al usuario tras iniciar una guerra",
+          "default": "Guerra **{name}** iniciada."
+        },
+        "end_success_text": {
+          "name": "Respuesta al terminar",
+          "description": "Mensaje efímero mostrado al usuario tras terminar una guerra",
+          "default": "Guerra **{name}** terminada tras {duration}."
+        },
+        "status_active_text": {
+          "name": "Estado: guerra activa",
+          "description": "Mensaje del comando status mientras hay una guerra activa",
+          "default": "**{name}** está activa desde {started_at_relative} ({duration})."
+        },
+        "status_none_text": {
+          "name": "Estado: sin guerra activa",
+          "description": "Mensaje del comando status cuando no hay guerra activa",
+          "default": "No hay ninguna guerra activa."
+        },
+        "already_active_text": {
+          "name": "Guerra ya activa",
+          "description": "Mensaje al iniciar una guerra cuando hay otra activa",
+          "default": "**{name}** sigue activa. Termínala antes de iniciar una nueva guerra."
+        },
+        "no_active_war_text": {
+          "name": "Sin guerra activa",
+          "description": "Mensaje al terminar una guerra cuando no hay ninguna activa",
+          "default": "No hay ninguna guerra activa que terminar."
+        },
+        "no_permission_text": {
+          "name": "Sin permiso",
+          "description": "Mensaje cuando el usuario no tiene permiso para iniciar o terminar guerras",
+          "default": "No tienes permiso para realizar esta acción."
+        }
+      }
+    },
     "derived_roles": {
       "display_name": "Roles Derivados",
       "description": "Dependencias automáticas de roles: concede, requiere o prohíbe roles en función de otros roles",
