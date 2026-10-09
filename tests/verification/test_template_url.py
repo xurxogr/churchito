@@ -4,10 +4,10 @@ import ipaddress
 
 import pytest
 
+from discord_bot.verification import template_url
 from discord_bot.verification.config import VERIFICATION_CONFIG_SCHEMA
 from discord_bot.verification.enums import ConfigKey
-from discord_bot.verification.handlers import template_url
-from discord_bot.verification.handlers.template_url import (
+from discord_bot.verification.template_url import (
     resolve_public_url,
     validate_template_url,
 )

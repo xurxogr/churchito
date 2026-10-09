@@ -160,7 +160,13 @@ async def reject(request_id: int, rejection_reason: str, reviewed_by_id: int) ->
 
 ### Configuration Schema
 
-**File:** `discord_bot/verification/config.py`
+**File:** `discord_bot/verification/config.py` — `COG_NAME`,
+`SCREENSHOT_FALLBACK_TIMEOUT_MINUTES` and `VERIFICATION_CONFIG_SCHEMA`, assembled
+from one module per dashboard section in `discord_bot/verification/config_schema/`
+(`general`, `panel`, `regular`, `ally`, `mod_panel`, `user_messages`,
+`mod_messages`, `api`, `steam`; each exposes an `OPTIONS` list). The welcome
+card URL validator lives in `discord_bot/verification/template_url.py` (outside
+`handlers/`, so the schema never imports the handlers package).
 
 Config options include:
 - `enabled` - Enable/disable verification cog

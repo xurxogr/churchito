@@ -12,8 +12,9 @@ import httpx
 import pytest
 from PIL import Image
 
+from discord_bot.verification import template_url
 from discord_bot.verification.enums import ConfigKey, VerificationType
-from discord_bot.verification.handlers import template_url, welcome_card
+from discord_bot.verification.handlers import welcome_card
 
 PUBLIC_ADDRESS = ipaddress.ip_address("93.184.216.34")
 PRIVATE_ADDRESS = ipaddress.ip_address("10.0.0.5")

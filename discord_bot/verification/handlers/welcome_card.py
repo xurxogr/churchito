@@ -22,8 +22,8 @@ from discord_bot.common.utils.shared_http_client import SharedAsyncClient
 from discord_bot.common.utils.ttl_cache import TTLCache
 from discord_bot.verification.enums import ConfigKey
 from discord_bot.verification.formatters import format_message
-from discord_bot.verification.handlers.template_url import resolve_public_url
 from discord_bot.verification.models import VerificationRequest
+from discord_bot.verification.template_url import resolve_public_url
 
 logger = logging.getLogger(__name__)
 
