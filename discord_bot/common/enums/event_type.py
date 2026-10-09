@@ -8,3 +8,5 @@ class EventType(StrEnum):
 
     BOT_READY = "bot.ready"
     BOT_SHUTDOWN = "bot.shutdown"
+    WAR_STARTED = "war.started"
+    WAR_ENDED = "war.ended"

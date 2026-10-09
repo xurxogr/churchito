@@ -18,6 +18,7 @@ from discord_bot.purge.models import PurgeRecord, PurgeUserResult  # noqa: F401
 from discord_bot.roles.models import ReactionPanel  # noqa: F401
 from discord_bot.stockpile.models import Stockpile  # noqa: F401
 from discord_bot.verification.models import VerificationRequest  # noqa: F401
+from discord_bot.wars.models import War  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
