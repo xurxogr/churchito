@@ -128,7 +128,7 @@ def prepare_option_value(
     Args:
         request (Request): FastAPI request
         guild_id (int): Guild ID
-        option (ConfigOption): Option being saved
+        option (ConfigOption): Option being saved, resolved for the guild's game
         value (Any): Raw submitted value
         locked_options (dict[str, Any]): Options locked by the deployment for this cog
 
@@ -146,6 +146,12 @@ def prepare_option_value(
         converted_value = convert_form_value(value, option.option_type, option=option)
     except ValueError as e:
         return None, f"{option.key}: {e}"
+
+    # The schema accepts every game's choices; a game-resolved option only its own
+    if option.depends_on_game:
+        is_valid, choice_error = option.validate_value(converted_value)
+        if not is_valid:
+            return None, f"{option.key}: {choice_error}"
 
     # Channel permissions / role hierarchy checks need the live guild
     guild_error = validate_option_value(

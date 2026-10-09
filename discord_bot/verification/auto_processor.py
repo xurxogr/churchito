@@ -125,7 +125,7 @@ def get_rejection_message(
     Args:
         config (dict[str, Any]): Cog configuration.
         reason (RejectType): The rejection reason type.
-        **format_kwargs: Placeholders for message formatting (e.g., shard="ABLE").
+        **format_kwargs: Placeholders for message formatting (e.g., shard="LIVE").
 
     Returns:
         str: The formatted rejection message.

@@ -432,7 +432,7 @@ def build_preview_data(
         "regiment": "82DK",
         "level": "45",
         "faction": Faction.COLONIAL.api_value,
-        "shard": "ABLE",
+        "shard": "LIVE",
         "time": "268, 07:41",
         "war": "115",
         "war_time": "278, 08:34",

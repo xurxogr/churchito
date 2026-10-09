@@ -15,8 +15,9 @@ from discord import app_commands
 from discord_bot.bot import DiscordBot
 from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.enums.faction import Faction
-from discord_bot.common.enums.game import Game
+from discord_bot.common.enums.game import GAME_KEY, Game
 from discord_bot.common.services.config_schema_service import get_config_schema_service
+from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import KeyedLocks, choose_command_name
 from discord_bot.wars.config import (
     COG_NAME,
@@ -30,18 +31,30 @@ from discord_bot.wars.models import FACTION_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
 
-# Until the commands read the guild's game, every guild gets the Foxhole factions
-FACTION_CHOICES = [
-    app_commands.Choice(name=faction.value, value=faction.value)
-    for faction in Faction.for_game(Game.FOXHOLE)
-]
+
+def faction_choices(game: Game) -> list[app_commands.Choice[str]]:
+    """The winner choices of ``/war end`` for a guild playing ``game``.
+
+    Args:
+        game (Game): Game the guild plays
+
+    Returns:
+        list[app_commands.Choice[str]]: One choice per faction of the game
+    """
+    return [
+        app_commands.Choice(name=faction.value, value=faction.value)
+        for faction in Faction.for_game(game)
+    ]
+
+
 DATE_ARGUMENT_MAX_LENGTH = 16  # "YYYY-MM-DD HH:MM"
 
 
 class WarsCog(GuildCommandCog):
     """Cog with the ``/war start``, ``/war end`` and ``/war status`` commands."""
 
-    command_registration_keys = frozenset({ConfigKey.COMMAND_NAME})
+    # The game decides the winner choices, so changing it rebuilds the group
+    command_registration_keys = frozenset({ConfigKey.COMMAND_NAME, GAME_KEY})
 
     def __init__(self, bot: DiscordBot) -> None:
         """Initialize the wars cog.
@@ -52,6 +65,8 @@ class WarsCog(GuildCommandCog):
         super().__init__(bot=bot, cog_name=COG_NAME, label="wars")
         # One lock per guild so start/end never race each other
         self._guild_locks = KeyedLocks()
+        # Game each guild's group was built for (its factions are the winner choices)
+        self._registered_games: dict[int, Game] = {}
 
     # ===== DYNAMIC COMMAND REGISTRATION =====
 
@@ -66,6 +81,7 @@ class WarsCog(GuildCommandCog):
         if config is None:
             return
         old_name = self._registered_commands.get(guild.id, {}).get(ConfigKey.COMMAND_NAME)
+        game = await self._get_game(guild.id)
         name = choose_command_name(
             tree=self.bot.tree,
             guild=guild,
@@ -73,7 +89,7 @@ class WarsCog(GuildCommandCog):
             default=DEFAULT_COMMAND_NAME,
             current=old_name,
         )
-        if name is None or name == old_name:
+        if name is None or (name == old_name and game == self._registered_games.get(guild.id)):
             return
 
         group = app_commands.Group(
@@ -85,12 +101,25 @@ class WarsCog(GuildCommandCog):
             await self._unregister_guild_commands(guild)
 
         self._add_start_command(group)
-        self._add_end_command(group)
+        self._add_end_command(group=group, game=game)
         self._add_status_command(group)
 
         self.bot.tree.add_command(group, guild=guild)
         self._registered_commands[guild.id] = {ConfigKey.COMMAND_NAME: name}
-        logger.info(f"[{guild.name}] War commands registered as /{name}")
+        self._registered_games[guild.id] = game
+        logger.info(f"[{guild.name}] War commands registered as /{name} ({game})")
+
+    async def _get_game(self, guild_id: int) -> Game:
+        """Read the game the guild plays.
+
+        Args:
+            guild_id (int): Guild ID.
+
+        Returns:
+            Game: The guild's game.
+        """
+        async with self.bot.database.session() as session:
+            return await ConfigService(session).get_game(guild_id)
 
     def _add_start_command(self, group: app_commands.Group) -> None:
         """Add the ``start`` subcommand to the group.
@@ -111,11 +140,12 @@ class WarsCog(GuildCommandCog):
         ) -> None:
             await self._handle_start(interaction=interaction, number=number, date=date)
 
-    def _add_end_command(self, group: app_commands.Group) -> None:
+    def _add_end_command(self, *, group: app_commands.Group, game: Game) -> None:
         """Add the ``end`` subcommand to the group.
 
         Args:
             group (app_commands.Group): War command group.
+            game (Game): Game the guild plays; its factions are the winner choices.
         """
 
         @group.command(name="end", description="End the active war")
@@ -123,7 +153,7 @@ class WarsCog(GuildCommandCog):
             winner="Faction that won the war",
             date=f"End date, {WAR_DATE_FORMAT_HINT}; defaults to now",
         )
-        @app_commands.choices(winner=FACTION_CHOICES)
+        @app_commands.choices(winner=faction_choices(game))
         async def end_cmd(
             interaction: discord.Interaction,
             winner: app_commands.Range[str, 1, FACTION_MAX_LENGTH],

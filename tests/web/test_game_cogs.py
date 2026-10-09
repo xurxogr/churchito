@@ -5,16 +5,29 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from discord_bot.common.enums.game import Game
+from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import BOT_COG_NAME, GAME_KEY, Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
+from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
-from discord_bot.common.services.guild_game import BOT_COG_NAME, GAME_KEY
 from discord_bot.web.game_cogs import apply_game_change, game_block_message, is_blocked_by_game
 
 GUILD_ID = 111222333
 
 GAME_SCHEMA = CogConfigSchema(
-    cog_name="game_cog", display_name="Game cog", games=frozenset({Game.FOXHOLE, Game.ANVIL})
+    cog_name="game_cog",
+    display_name="Game cog",
+    games=frozenset({Game.FOXHOLE, Game.ANVIL}),
+    options=[
+        ConfigOption(
+            key="shard",
+            name="Shard",
+            option_type=ConfigOptionType.TEXT_CHOICE,
+            choices=[("LIVE", "LIVE")],
+            default="",
+            games=frozenset({Game.FOXHOLE}),
+        )
+    ],
 )
 FOXHOLE_SCHEMA = CogConfigSchema(
     cog_name="foxhole_cog", display_name="Foxhole cog", games=frozenset({Game.FOXHOLE})
@@ -41,7 +54,7 @@ def _config_service(*, game: Game, enabled: dict[str, bool] | None = None) -> Ma
         state[cog_name] = enabled
 
     service = MagicMock()
-    service.get_value = AsyncMock(return_value=game.value)
+    service.get_game = AsyncMock(return_value=game)
     service.is_cog_enabled = AsyncMock(side_effect=is_cog_enabled)
     service.set_cog_enabled = AsyncMock(side_effect=set_cog_enabled)
     return service
@@ -80,6 +93,7 @@ async def _apply(
     cog_name: str = BOT_COG_NAME,
     keys: list[str] | None = None,
     notify: Any = None,
+    notify_config: Any = None,
 ) -> Any:
     """Run apply_game_change with the schema service and notifier patched.
 
@@ -90,6 +104,7 @@ async def _apply(
         cog_name (str): Cog whose settings were saved
         keys (list[str] | None): Saved keys, the game by default
         notify (Any): Replacement for notify_cog_toggled
+        notify_config (Any): Replacement for notify_cog_config_changed
 
     Returns:
         Any: The GameChangeResult
@@ -99,6 +114,10 @@ async def _apply(
         patch(
             "discord_bot.web.game_cogs.notify_cog_toggled",
             notify or AsyncMock(return_value=None),
+        ),
+        patch(
+            "discord_bot.web.game_cogs.notify_cog_config_changed",
+            notify_config or AsyncMock(return_value=None),
         ),
     ):
         return await apply_game_change(
@@ -123,7 +142,7 @@ class TestIsBlockedByGame:
         )
 
         assert blocked is False
-        service.get_value.assert_not_called()
+        service.get_game.assert_not_called()
 
     @pytest.mark.parametrize(
         ("schema", "game", "expected"),
@@ -254,3 +273,60 @@ class TestApplyGameChange:
 
         assert result.disabled_cogs == ["game_cog", "foxhole_cog"]
         assert result.errors == ["boom"]
+
+
+class TestGameChangeNotifiesSupportedCogs:
+    """Cogs that keep running are told the game changed so they reload."""
+
+    async def test_enabled_game_cogs_get_the_game_dependent_keys(
+        self, schema_service: ConfigSchemaService, session: MagicMock
+    ) -> None:
+        """Only enabled cogs tied to the game hear about it, with the keys that may change."""
+        service = _config_service(
+            game=Game.FOXHOLE, enabled={"game_cog": True, "foxhole_cog": False, "free_cog": True}
+        )
+        notify_config = AsyncMock(return_value=None)
+
+        result = await _apply(
+            schema_service=schema_service,
+            session=session,
+            service=service,
+            notify_config=notify_config,
+        )
+
+        assert result.errors == []
+        notify_config.assert_awaited_once()
+        assert notify_config.await_args.kwargs["cog_name"] == "game_cog"
+        assert notify_config.await_args.kwargs["keys"] == [GAME_KEY, "shard"]
+
+    async def test_reload_errors_are_reported(
+        self, schema_service: ConfigSchemaService, session: MagicMock
+    ) -> None:
+        """A cog that fails to reload shows up in the errors."""
+        service = _config_service(game=Game.ANVIL, enabled={"game_cog": True})
+
+        result = await _apply(
+            schema_service=schema_service,
+            session=session,
+            service=service,
+            notify_config=AsyncMock(return_value="reload failed"),
+        )
+
+        assert result.errors == ["reload failed"]
+
+    async def test_not_notified_without_a_game_change(
+        self, schema_service: ConfigSchemaService, session: MagicMock
+    ) -> None:
+        """Saving other bot settings does not reload the cogs."""
+        service = _config_service(game=Game.FOXHOLE, enabled={"game_cog": True})
+        notify_config = AsyncMock(return_value=None)
+
+        await _apply(
+            schema_service=schema_service,
+            session=session,
+            service=service,
+            keys=["admin_roles"],
+            notify_config=notify_config,
+        )
+
+        notify_config.assert_not_called()

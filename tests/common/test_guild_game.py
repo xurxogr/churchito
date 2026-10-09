@@ -4,17 +4,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.bot import BOT_CONFIG_SCHEMA
-from discord_bot.common.enums.game import DEFAULT_GAME, Game
+from discord_bot.common.enums.game import BOT_COG_NAME, DEFAULT_GAME, GAME_KEY, Game
 from discord_bot.common.models.guild_config import GuildConfig
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
 from discord_bot.common.services.config_service import ConfigService
-from discord_bot.common.services.guild_game import (
-    BOT_COG_NAME,
-    GAME_KEY,
-    cogs_unsupported_by,
-    get_guild_game,
-)
+from discord_bot.common.services.guild_game import cogs_unsupported_by
 from discord_bot.purge.config import PURGE_CONFIG_SCHEMA
 from discord_bot.stockpile.config import STOCKPILE_CONFIG_SCHEMA
 from discord_bot.verification.config import VERIFICATION_CONFIG_SCHEMA
@@ -51,7 +46,7 @@ class TestGetGuildGame:
         """A guild that never chose a game keeps the default."""
         config_service = ConfigService(test_session, schema_service=schema_service)
 
-        game = await get_guild_game(config_service=config_service, guild_id=GUILD_ID)
+        game = await config_service.get_game(GUILD_ID)
 
         assert game == DEFAULT_GAME
 
@@ -66,7 +61,7 @@ class TestGetGuildGame:
         await test_session.flush()
         config_service = ConfigService(test_session, schema_service=schema_service)
 
-        game = await get_guild_game(config_service=config_service, guild_id=GUILD_ID)
+        game = await config_service.get_game(GUILD_ID)
 
         assert game == stored
 
@@ -80,7 +75,7 @@ class TestGetGuildGame:
         await test_session.flush()
         config_service = ConfigService(test_session, schema_service=schema_service)
 
-        game = await get_guild_game(config_service=config_service, guild_id=GUILD_ID)
+        game = await config_service.get_game(GUILD_ID)
 
         assert game == DEFAULT_GAME
 
@@ -88,7 +83,7 @@ class TestGetGuildGame:
         """Without the bot schema there is no default to read, so use the constant."""
         config_service = ConfigService(test_session, schema_service=ConfigSchemaService())
 
-        game = await get_guild_game(config_service=config_service, guild_id=GUILD_ID)
+        game = await config_service.get_game(GUILD_ID)
 
         assert game == DEFAULT_GAME
 

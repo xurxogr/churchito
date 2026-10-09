@@ -27,3 +27,7 @@ class Game(StrEnum):
 
 # Foxhole is what every guild ran before the setting existed
 DEFAULT_GAME = Game.FOXHOLE
+
+# Where the dashboard stores the game: the bot settings
+BOT_COG_NAME = "bot"
+GAME_KEY = "game"

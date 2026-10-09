@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 
 
 class ConfigOption(BaseModel):
@@ -31,6 +32,17 @@ class ConfigOption(BaseModel):
     choices: list[tuple[str, Any]] | None = Field(
         default=None,
         description="List of valid options (label, value) for TEXT_CHOICE",
+    )
+    choices_by_game: dict[Game, list[tuple[str, Any]]] | None = Field(
+        default=None,
+        description=(
+            "Choices offered per game for TEXT_CHOICE; ``choices`` must hold all of them so "
+            "a stored value stays valid while the guild switches games"
+        ),
+    )
+    games: frozenset[Game] = Field(
+        default_factory=frozenset,
+        description="Games the option applies to; empty means every game",
     )
     min_value: int | None = Field(default=None, description="Minimum value for INTEGER")
     max_value: int | None = Field(default=None, description="Maximum value for INTEGER")
@@ -63,6 +75,34 @@ class ConfigOption(BaseModel):
             "beyond type checks; returns an error message or None"
         ),
     )
+
+    @property
+    def depends_on_game(self) -> bool:
+        """Whether the option's visibility or choices change with the guild's game.
+
+        Returns:
+            bool: True when the option is limited to some games or has per-game choices
+        """
+        return bool(self.games) or self.choices_by_game is not None
+
+    def for_game(self, game: Game) -> ConfigOption | None:
+        """Resolve the option for a guild that plays ``game``.
+
+        Args:
+            game (Game): Game the guild plays
+
+        Returns:
+            ConfigOption | None: The option with the game's choices, or None when it
+                does not apply to the game (or the game has nothing to choose)
+        """
+        if self.games and game not in self.games:
+            return None
+        if self.choices_by_game is None:
+            return self
+        choices = self.choices_by_game.get(game)
+        if not choices:
+            return None
+        return self.model_copy(update={"choices": list(choices)})
 
     def validate_value(self, value: Any) -> tuple[bool, str | None]:
         """Validate a value against this option's constraints.

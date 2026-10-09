@@ -1,5 +1,7 @@
 """Tests for discord_bot/verification/config.py."""
 
+import pytest
+
 from discord_bot.common.enums.faction import Faction
 from discord_bot.common.enums.game import Game
 from discord_bot.verification.config import (
@@ -38,17 +40,16 @@ class TestVerificationConfigSchema:
         assert len(VERIFICATION_CONFIG_SCHEMA.options) > 0
 
     def test_faction_choices_come_from_the_enum(self) -> None:
-        """The required faction offers the Foxhole factions, storing the API spelling."""
+        """Every faction is a valid stored value, kept in the API spelling."""
         option = next(
             opt
             for opt in VERIFICATION_CONFIG_SCHEMA.options
             if opt.key == ConfigKey.VERIFICATION_FACTION
         )
 
-        assert option.choices == [
-            (faction.value, faction.api_value) for faction in Faction.for_game(Game.FOXHOLE)
-        ]
+        assert option.choices == [(faction.value, faction.api_value) for faction in Faction]
         assert ("Warden", "warden") in option.choices
+        assert ("Pagans", "pagans") in option.choices
 
     def test_schema_has_verification_enabled_option(self) -> None:
         """Test that verification enabled option exists."""
@@ -165,3 +166,25 @@ class TestVerificationConfigSchema:
         for opt in VERIFICATION_CONFIG_SCHEMA.options:
             if opt.key in ("mod_embed_regular", "mod_embed_ally"):
                 assert "steam_profile_link" in (opt.placeholders or [])
+
+
+class TestShardOptionsAreFoxholeOnly:
+    """Anvil has no shard, so nothing about it is shown there."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            ConfigKey.VERIFICATION_SHARD,
+            ConfigKey.AUTO_REJECT_WRONG_SHARD,
+            ConfigKey.REJECT_WRONG_SHARD,
+        ],
+    )
+    def test_hidden_on_anvil(self, key: ConfigKey) -> None:
+        """Every shard option exists on Foxhole and disappears on Anvil."""
+        keys_for = {
+            game: {option.key for option in VERIFICATION_CONFIG_SCHEMA.options_for_game(game)}
+            for game in (Game.FOXHOLE, Game.ANVIL)
+        }
+
+        assert key in keys_for[Game.FOXHOLE]
+        assert key not in keys_for[Game.ANVIL]

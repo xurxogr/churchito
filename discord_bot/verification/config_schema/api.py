@@ -12,22 +12,26 @@ OPTIONS: list[ConfigOption] = [
         name="Required faction",
         description="Faction that users must have to pass verification",
         option_type=ConfigOptionType.TEXT_CHOICE,
-        # Until the dashboard filters by the guild's game, only Foxhole factions
-        choices=[(faction.value, faction.api_value) for faction in Faction.for_game(Game.FOXHOLE)],
+        # Every faction is a valid stored value; the dashboard offers the game's own
+        choices=[(faction.value, faction.api_value) for faction in Faction],
+        choices_by_game={
+            game: [(faction.value, faction.api_value) for faction in Faction.for_game(game)]
+            for game in Game
+        },
         default="",
         group="Verification API",
     ),
     ConfigOption(
         key=ConfigKey.VERIFICATION_SHARD,
         name="Required shard",
-        description="Shard that users must have to pass verification",
+        description=(
+            "Shard that users must have to pass verification (Foxhole only; empty skips the check)"
+        ),
         option_type=ConfigOptionType.TEXT_CHOICE,
-        choices=[
-            ("ABLE", "ABLE"),
-            ("CHARLIE", "CHARLIE"),
-            ("LIVE", "LIVE"),
-        ],
+        # Foxhole runs a single shard nowadays; empty means no shard check
+        choices=[("LIVE", "LIVE")],
         default="",
+        games=frozenset({Game.FOXHOLE}),
         group="Verification API",
     ),
     ConfigOption(
@@ -92,6 +96,7 @@ OPTIONS: list[ConfigOption] = [
         description="Automatically reject when shard doesn't match the required one",
         option_type=ConfigOptionType.BOOLEAN,
         default=True,
+        games=frozenset({Game.FOXHOLE}),
         group="Verification API",
     ),
     ConfigOption(

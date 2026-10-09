@@ -14,14 +14,13 @@ from sqlalchemy import select
 from discord_bot.common.core import AppSettings
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.enums.event_type import EventType
-from discord_bot.common.enums.game import DEFAULT_GAME, Game
+from discord_bot.common.enums.game import BOT_COG_NAME, DEFAULT_GAME, GAME_KEY, Game
 from discord_bot.common.models import Guild as GuildModel
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services import DatabaseService
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.event_bus import get_event_bus
-from discord_bot.common.services.guild_game import BOT_COG_NAME, GAME_KEY
 from discord_bot.health import GatewayWatchdog, HealthChecker
 
 logger = logging.getLogger(__name__)

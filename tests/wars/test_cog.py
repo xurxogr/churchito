@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from discord_bot.common.enums.event_type import EventType
 from discord_bot.common.enums.faction import Faction
-from discord_bot.common.enums.game import Game
+from discord_bot.common.enums.game import BOT_COG_NAME, GAME_KEY, Game
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
@@ -40,6 +40,15 @@ async def set_config(db: DatabaseService, *, enabled: bool = True, **values: Any
             )
             assert not errors, errors
             assert set(saved) == set(values)
+        await session.commit()
+
+
+async def set_game(db: DatabaseService, game: Game) -> None:
+    """Store the game the test guild plays."""
+    async with db.session() as session:
+        await ConfigService(session).set_value(
+            guild_id=GUILD_ID, cog_name=BOT_COG_NAME, key=GAME_KEY, value=game.value
+        )
         await session.commit()
 
 
@@ -203,9 +212,23 @@ class TestRegisterGuildCommands:
 
         assert wars_cog.bot.tree.add_command.call_count == 1
 
-    async def test_command_name_change_is_a_registration_key(self) -> None:
-        """Saving a new command name from the dashboard re-registers the commands."""
-        assert WarsCog.command_registration_keys == frozenset({ConfigKey.COMMAND_NAME})
+    async def test_command_name_and_game_are_registration_keys(self) -> None:
+        """Saving a new command name or game from the dashboard re-registers the commands."""
+        assert WarsCog.command_registration_keys == frozenset({ConfigKey.COMMAND_NAME, GAME_KEY})
+
+    async def test_game_change_rebuilds_the_group(
+        self, wars_cog: WarsCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Same name, new game: the group is replaced so the winner choices follow."""
+        await set_config(test_database)
+        await wars_cog._register_guild_commands(mock_guild)
+        await set_game(test_database, Game.ANVIL)
+
+        await wars_cog._register_guild_commands(mock_guild)
+
+        wars_cog.bot.tree.remove_command.assert_called_once_with("war", guild=mock_guild)
+        assert wars_cog.bot.tree.add_command.call_count == 2
+        assert wars_cog._registered_games[GUILD_ID] == Game.ANVIL
 
     async def test_subcommands_delegate_to_handlers(
         self,
@@ -235,11 +258,17 @@ class TestRegisterGuildCommands:
         )
         status.assert_awaited_once_with(interaction=mock_interaction)
 
+    @pytest.mark.parametrize("game", [Game.FOXHOLE, Game.ANVIL])
     async def test_end_offers_the_factions_as_choices(
-        self, wars_cog: WarsCog, mock_guild: MagicMock, test_database: DatabaseService
+        self,
+        wars_cog: WarsCog,
+        mock_guild: MagicMock,
+        test_database: DatabaseService,
+        game: Game,
     ) -> None:
-        """The winner argument is a required choice between the Foxhole factions."""
+        """The winner argument is a required choice between the guild's game factions."""
         await set_config(test_database)
+        await set_game(test_database, game)
         await wars_cog._register_guild_commands(mock_guild)
         group = wars_cog.bot.tree.add_command.call_args[0][0]
         commands = {command.name: command for command in group.commands}
@@ -248,7 +277,7 @@ class TestRegisterGuildCommands:
         assert winner.name == "winner"
         assert winner.required is True
         assert [choice.value for choice in winner.choices] == [
-            f.value for f in Faction.for_game(Game.FOXHOLE)
+            f.value for f in Faction.for_game(game)
         ]
         assert [p.name for p in commands["start"].parameters] == ["number", "date"]
         assert commands["start"].parameters[0].required is True

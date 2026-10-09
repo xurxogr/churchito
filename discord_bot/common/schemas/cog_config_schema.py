@@ -1,6 +1,7 @@
 """Cog configuration schema."""
 
 import copy
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -52,6 +53,53 @@ class CogConfigSchema(BaseModel):
             bool: True when the cog has no game restriction or lists the game
         """
         return not self.games or game in self.games
+
+    def options_for_game(self, game: Game) -> list[ConfigOption]:
+        """The options a guild playing ``game`` sees, with that game's choices.
+
+        Args:
+            game (Game): Game the guild plays
+
+        Returns:
+            list[ConfigOption]: Resolved options, in schema order
+        """
+        resolved = (option.for_game(game) for option in self.options)
+        return [option for option in resolved if option is not None]
+
+    @property
+    def game_dependent_keys(self) -> frozenset[str]:
+        """Keys of the options whose visibility or choices change with the game.
+
+        Returns:
+            frozenset[str]: Option keys
+        """
+        return frozenset(option.key for option in self.options if option.depends_on_game)
+
+    def effective_config(self, *, config: dict[str, Any], game: Game) -> dict[str, Any]:
+        """Apply the guild's game to a configuration.
+
+        Options that don't apply to the game, and choices the game no longer
+        offers (another game's faction, a retired shard), fall back to the
+        default so the cog never acts on them. The stored values are kept, so
+        switching back to the previous game restores them.
+
+        Args:
+            config (dict[str, Any]): Configuration merged with defaults
+            game (Game): Game the guild plays
+
+        Returns:
+            dict[str, Any]: New configuration; the input is not mutated
+        """
+        effective = dict(config)
+        for option in self.options:
+            if not option.depends_on_game or option.key not in config:
+                continue
+            resolved = option.for_game(game)
+            value = config[option.key]
+            offered = [choice[1] for choice in resolved.choices or []] if resolved else []
+            if resolved is None or (resolved.choices and value != "" and value not in offered):
+                effective[option.key] = copy.deepcopy(option.default)
+        return effective
 
     def get_default_values(self) -> dict[str, object]:
         """Get a dictionary with default values for all options.

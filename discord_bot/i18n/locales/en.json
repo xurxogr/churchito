@@ -783,7 +783,7 @@
         },
         "verification_shard": {
           "name": "Required shard",
-          "description": "Shard that users must have to pass verification"
+          "description": "Shard that users must have to pass verification (Foxhole only; empty skips the check)"
         },
         "verification_time_diff": {
           "name": "Maximum time difference (days)",

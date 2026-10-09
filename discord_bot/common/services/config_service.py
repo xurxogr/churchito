@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from discord_bot.common.enums.game import BOT_COG_NAME, DEFAULT_GAME, GAME_KEY, Game
 from discord_bot.common.models.guild_cog_enabled import GuildCogEnabled
 from discord_bot.common.models.guild_config import GuildConfig
 from discord_bot.common.services.config_schema_service import (
@@ -169,7 +170,27 @@ class ConfigService:
             if row.value is not None:
                 config[row.key] = row.value
 
+        if schema and schema.game_dependent_keys:
+            config = schema.effective_config(config=config, game=await self.get_game(guild_id))
         return config
+
+    async def get_game(self, guild_id: int) -> Game:
+        """Get the game a guild plays.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            Game: The stored game, or the default when unset or unknown
+        """
+        value = await self.get_value(guild_id=guild_id, cog_name=BOT_COG_NAME, key=GAME_KEY)
+        if value is None:
+            return DEFAULT_GAME
+        try:
+            return Game(value)
+        except ValueError:
+            logger.warning(f"Guild {guild_id} has an unknown game {value!r}; using {DEFAULT_GAME}")
+            return DEFAULT_GAME
 
     async def is_cog_enabled(self, guild_id: int, cog_name: str, default: bool = False) -> bool:
         """Check if a cog is enabled in a guild.

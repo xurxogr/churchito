@@ -1,6 +1,7 @@
 """Moderation panel options of the verification config schema."""
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.verification.enums import ConfigKey
 
@@ -289,6 +290,7 @@ OPTIONS: list[ConfigOption] = [
         default="Wrong shard, must be {shard}",
         max_length=200,
         placeholders=["shard"],
+        games=frozenset({Game.FOXHOLE}),
         group="Moderation Panel",
     ),
     ConfigOption(

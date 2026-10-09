@@ -783,7 +783,7 @@
         },
         "verification_shard": {
           "name": "Shard requerido",
-          "description": "Shard que los usuarios deben tener para pasar la verificación"
+          "description": "Shard que los usuarios deben tener para pasar la verificación (solo Foxhole; vacío no lo comprueba)"
         },
         "verification_time_diff": {
           "name": "Diferencia máxima de tiempo (días)",

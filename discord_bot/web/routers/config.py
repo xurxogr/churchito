@@ -25,6 +25,7 @@ from discord_bot.web.game_cogs import (
     apply_game_change,
     cog_toggle_locks,
     game_block_message,
+    game_for_schema,
     is_blocked_by_game,
 )
 from discord_bot.web.middleware import get_csrf_token
@@ -41,6 +42,8 @@ from discord_bot.web.views.cog_settings import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/guild", tags=["config"])
+
+NOT_FOR_GAME = "not available for the guild's game"
 
 
 def get_templates(request: Request) -> Jinja2Templates:
@@ -344,9 +347,8 @@ async def _render_cog_settings(
     config_service = ConfigService(session)
     config_values = await config_service.get_all_config(guild_id, cog_name)
     is_enabled = await config_service.is_cog_enabled(guild_id, cog_name)
-    game_blocked = await is_blocked_by_game(
-        config_service=config_service, guild_id=guild_id, schema=schema
-    )
+    game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
+    game_blocked = game is not None and not schema.supports_game(game)
     block_message = game_block_message(schema=schema, lang=lang) if game_blocked else None
 
     discord_guild, channels, voice_channels, roles, assignable_roles, locked_options = (
@@ -354,7 +356,7 @@ async def _render_cog_settings(
     )
     cog_translations = get_i18n_service().get_cog_translations(cog_name, lang)
 
-    # Locked options don't appear in the UI
+    # Locked options and those the guild's game doesn't use don't appear in the UI
     options_data = [
         build_option_data(
             option=opt,
@@ -362,7 +364,7 @@ async def _render_cog_settings(
             guild=discord_guild,
             cog_translations=cog_translations,
         )
-        for opt in schema.options
+        for opt in (schema.options if game is None else schema.options_for_game(game))
         if opt.key not in locked_options
     ]
 
@@ -525,9 +527,21 @@ async def update_option(
     schema_service = get_config_schema_service()
     config_service = ConfigService(session)
 
-    option = schema_service.get_option(cog_name, key)
-    if not option:
+    schema = schema_service.get_schema(cog_name)
+    option = schema.get_option(key) if schema else None
+    if not schema or not option:
         raise HTTPException(status_code=404, detail="Option not found")
+    game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
+    option = option if game is None else option.for_game(game)
+    if not option:
+        return await _render_cog_settings(
+            request=request,
+            guild_id=guild_id,
+            cog_name=cog_name,
+            session=session,
+            user=user,
+            error=f"{key}: {NOT_FOR_GAME}",
+        )
 
     locked_options = get_locked_options(bot=request.app.state.bot, cog_name=cog_name)
     converted_value, guild_error = prepare_option_value(
@@ -648,10 +662,20 @@ async def update_options_batch(
     locked_options = get_locked_options(bot=request.app.state.bot, cog_name=cog_name)
 
     # Convert and check every option first, then save them in one go
+    schema = schema_service.get_schema(cog_name)
+    game = (
+        await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
+        if schema
+        else None
+    )
     for key, value in options_to_save.items():
-        option = schema_service.get_option(cog_name, key)
+        option = schema.get_option(key) if schema else None
         if not option:
             errors.append(f"Option '{key}' not found")
+            continue
+        option = option if game is None else option.for_game(game)
+        if not option:
+            errors.append(f"{key}: {NOT_FOR_GAME}")
             continue
 
         converted_value, guild_error = prepare_option_value(

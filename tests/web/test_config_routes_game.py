@@ -9,10 +9,11 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.bot import BOT_CONFIG_SCHEMA
-from discord_bot.common.enums.game import Game
+from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import BOT_COG_NAME, GAME_KEY, Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
+from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
-from discord_bot.common.services.guild_game import BOT_COG_NAME, GAME_KEY
 from discord_bot.web.game_cogs import GameChangeResult, game_block_message
 from discord_bot.web.routers.config import (
     _render_cog_settings,
@@ -27,6 +28,32 @@ ROUTER = "discord_bot.web.routers.config"
 GAME_SCHEMA = CogConfigSchema(
     cog_name=GAME_COG, display_name="Game cog", games=frozenset({Game.FOXHOLE})
 )
+OPTIONS_COG = "options_cog"
+OPTIONS_SCHEMA = CogConfigSchema(
+    cog_name=OPTIONS_COG,
+    display_name="Options cog",
+    options=[
+        ConfigOption(
+            key="shard",
+            name="Shard",
+            option_type=ConfigOptionType.TEXT_CHOICE,
+            choices=[("LIVE", "LIVE")],
+            default="",
+            games=frozenset({Game.FOXHOLE}),
+        ),
+        ConfigOption(
+            key="faction",
+            name="Faction",
+            option_type=ConfigOptionType.TEXT_CHOICE,
+            choices=[("Warden", "warden"), ("Pagans", "pagans")],
+            choices_by_game={
+                Game.FOXHOLE: [("Warden", "warden")],
+                Game.ANVIL: [("Pagans", "pagans")],
+            },
+            default="",
+        ),
+    ],
+)
 
 
 @pytest.fixture
@@ -39,6 +66,7 @@ def schema_service() -> ConfigSchemaService:
     service = ConfigSchemaService()
     service.register_schema(BOT_CONFIG_SCHEMA)
     service.register_schema(GAME_SCHEMA)
+    service.register_schema(OPTIONS_SCHEMA)
     return service
 
 
@@ -75,7 +103,7 @@ def _config_service(*, game: Game, enabled: bool) -> MagicMock:
         MagicMock: Config service mock
     """
     service = MagicMock()
-    service.get_value = AsyncMock(return_value=game.value)
+    service.get_game = AsyncMock(return_value=game)
     service.is_cog_enabled = AsyncMock(return_value=enabled)
     service.set_cog_enabled = AsyncMock()
     service.set_value = AsyncMock(return_value=(True, None))
@@ -253,3 +281,126 @@ class TestRenderGameContext:
         expected = game_block_message(schema=GAME_SCHEMA, lang="en") if blocked else None
         assert context["game_block_message"] == expected
         assert context["game_disabled_cogs"] == [GAME_COG]
+
+
+class TestGameDependentOptions:
+    """The dashboard shows and accepts only what the guild's game offers."""
+
+    @pytest.mark.parametrize(
+        ("game", "keys", "faction_values"),
+        [
+            (Game.FOXHOLE, ["shard", "faction"], ["warden"]),
+            (Game.ANVIL, ["faction"], ["pagans"]),
+        ],
+    )
+    async def test_render_follows_the_game(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_session: AsyncSession,
+        game: Game,
+        keys: list[str],
+        faction_values: list[str],
+    ) -> None:
+        """Anvil hides the shard; each game lists its own factions."""
+        service = _config_service(game=game, enabled=True)
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+            patch(f"{ROUTER}.get_locked_options", return_value={}),
+        ):
+            await _render_cog_settings(
+                request=request_mock,
+                guild_id=GUILD_ID,
+                cog_name=OPTIONS_COG,
+                session=test_session,
+            )
+
+        context = request_mock.app.state.templates.TemplateResponse.call_args.kwargs["context"]
+        options = {option["key"]: option for option in context["options"]}
+        assert list(options) == keys
+        assert [value for _, value in options["faction"]["choices"]] == faction_values
+
+    @pytest.mark.parametrize(("key", "value"), [("shard", "LIVE"), ("faction", "warden")])
+    async def test_single_save_rejects_what_the_game_does_not_offer(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+        key: str,
+        value: str,
+    ) -> None:
+        """On Anvil the shard does not exist and Foxhole factions are not valid."""
+        service = _config_service(game=Game.ANVIL, enabled=True)
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+            patch(f"{ROUTER}.get_locked_options", return_value={}),
+            patch(f"{ROUTER}._render_cog_settings", new_callable=AsyncMock) as render,
+        ):
+            await update_option(
+                request_mock, GUILD_ID, OPTIONS_COG, key, test_user, test_session, value=value
+            )
+
+        service.set_value.assert_not_called()
+        assert render.call_args.kwargs["error"].startswith(f"{key}: ")
+
+    async def test_single_save_accepts_the_games_choice(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+    ) -> None:
+        """An Anvil faction is saved on Anvil."""
+        service = _config_service(game=Game.ANVIL, enabled=True)
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+            patch(f"{ROUTER}.get_locked_options", return_value={}),
+            patch(f"{ROUTER}.notify_cog_config_changed", new_callable=AsyncMock, return_value=None),
+            patch(f"{ROUTER}._render_cog_settings", new_callable=AsyncMock),
+        ):
+            await update_option(
+                request_mock,
+                GUILD_ID,
+                OPTIONS_COG,
+                "faction",
+                test_user,
+                test_session,
+                value="pagans",
+            )
+
+        service.set_value.assert_awaited_once_with(
+            guild_id=GUILD_ID, cog_name=OPTIONS_COG, key="faction", value="pagans"
+        )
+
+    async def test_batch_save_skips_what_the_game_does_not_offer(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+    ) -> None:
+        """The hidden shard and the foreign faction are reported, nothing is saved."""
+        service = _config_service(game=Game.ANVIL, enabled=True)
+        request_mock.json = AsyncMock(
+            return_value={"options": {"shard": "LIVE", "faction": "warden"}}
+        )
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+            patch(f"{ROUTER}.get_locked_options", return_value={}),
+            patch(f"{ROUTER}._render_cog_settings", new_callable=AsyncMock) as render,
+        ):
+            await update_options_batch(request_mock, GUILD_ID, OPTIONS_COG, test_user, test_session)
+
+        service.set_values.assert_not_called()
+        error = render.call_args.kwargs["error"]
+        assert "shard: " in error
+        assert "faction: " in error
