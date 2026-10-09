@@ -22,7 +22,7 @@ class VerificationAPIResponse(BaseModel):
         name (str): Player's in-game name.
         level (int): Player's level.
         regiment (str): Player's regiment name.
-        faction (str): Player's faction ('colonial' or 'wardens').
+        faction (str): Player's faction, a ``Faction.api_value`` ('colonial' or 'warden').
         shard (str): Server shard ('ABLE', 'CHARLIE', or 'LIVE').
         ingame_time (str): Time shown in screenshot (e.g., "267, 21:45").
         war_number (int): Current war number.
@@ -34,7 +34,7 @@ class VerificationAPIResponse(BaseModel):
     name: str = Field(default="", description="Player's in-game name")
     level: int = Field(default=0, description="Player's level")
     regiment: str = Field(default="", description="Player's regiment name")
-    faction: str = Field(default="", description="Player's faction ('colonial' or 'wardens')")
+    faction: str = Field(default="", description="Player's faction (Faction.api_value)")
     shard: str = Field(default="", description="Server shard ('ABLE', 'CHARLIE', or 'LIVE')")
     ingame_time: str = Field(default="", description="Time shown in screenshot")
     war_number: int = Field(default=0, description="Current war number")

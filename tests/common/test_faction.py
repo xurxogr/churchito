@@ -1,0 +1,37 @@
+"""Tests for the shared Faction enum."""
+
+import pytest
+
+from discord_bot.common.enums.faction import Faction
+
+
+class TestFaction:
+    """Display values, API values and parsing."""
+
+    def test_values_are_display_names(self) -> None:
+        """The enum value is what messages and slash command choices show."""
+        assert [faction.value for faction in Faction] == ["Warden", "Colonial"]
+
+    def test_api_value_is_the_external_api_spelling(self) -> None:
+        """The OCR API speaks in lowercase singular names."""
+        assert Faction.WARDEN.api_value == "warden"
+        assert Faction.COLONIAL.api_value == "colonial"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("warden", Faction.WARDEN),
+            ("colonial", Faction.COLONIAL),
+            (" COLONIAL ", Faction.COLONIAL),
+            ("Warden", Faction.WARDEN),
+            ("wardens", Faction.WARDEN),
+        ],
+    )
+    def test_from_api_value_parses_known_spellings(self, text: str, expected: Faction) -> None:
+        """Case, whitespace, the display name and the legacy plural are all accepted."""
+        assert Faction.from_api_value(text) == expected
+
+    @pytest.mark.parametrize("text", ["", "   ", "neutral", None])
+    def test_from_api_value_returns_none_for_unknown(self, text: str | None) -> None:
+        """Anything else is not a faction."""
+        assert Faction.from_api_value(text) is None

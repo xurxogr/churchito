@@ -3,6 +3,7 @@
 import logging
 from typing import Any
 
+from discord_bot.common.enums.faction import Faction
 from discord_bot.verification.enums import (
     ConfigKey,
     NameMatchMode,
@@ -225,8 +226,8 @@ def process_verification(
     failures: set[RejectType] = set()
 
     # 1. Check faction (if configured)
-    expected_faction = config.get(ConfigKey.VERIFICATION_FACTION)
-    if expected_faction and api_response.faction.lower() != expected_faction.lower():
+    expected_faction = Faction.from_api_value(config.get(ConfigKey.VERIFICATION_FACTION))
+    if expected_faction and Faction.from_api_value(api_response.faction) != expected_faction:
         failures.add(RejectType.WRONG_FACTION)
 
     # 2. Check shard (if configured)

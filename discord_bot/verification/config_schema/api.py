@@ -1,6 +1,7 @@
 """Verification API options of the verification config schema."""
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.verification.enums import AutoProcessMode, ConfigKey, NameMatchMode
 
@@ -10,10 +11,7 @@ OPTIONS: list[ConfigOption] = [
         name="Required faction",
         description="Faction that users must have to pass verification",
         option_type=ConfigOptionType.TEXT_CHOICE,
-        choices=[
-            ("Colonial", "colonial"),
-            ("Warden", "wardens"),
-        ],
+        choices=[(faction.value, faction.api_value) for faction in Faction],
         default="",
         group="Verification API",
     ),

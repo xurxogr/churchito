@@ -218,7 +218,7 @@ class VerificationAPIResponse(BaseModel):
     name: str              # Player's in-game name
     level: int             # Player's level
     regiment: str          # Regiment name
-    faction: str           # 'colonial' or 'wardens'
+    faction: str           # Faction.api_value: 'colonial' or 'warden'
     shard: str             # 'ABLE' or 'CHARLIE'
     ingame_time: str       # Time in screenshot (e.g., "267, 21:45")
     war_number: int        # Current war number

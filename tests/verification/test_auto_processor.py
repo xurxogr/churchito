@@ -504,6 +504,40 @@ class TestProcessVerification:
 
         assert failures == set()
 
+    def test_legacy_wardens_config_matches_api_warden(self) -> None:
+        """Guilds configured before the enum stored "wardens"; the API answers "warden"."""
+        request = self._create_request()
+        api_response = self._create_api_response(faction="warden")
+        config: dict[str, Any] = {
+            ConfigKey.VERIFICATION_FACTION: "wardens",
+        }
+
+        failures = process_verification(
+            request=request,
+            api_response=api_response,
+            config=config,
+            member_display_name="TestPlayer",
+        )
+
+        assert failures == set()
+
+    def test_unknown_api_faction_is_rejected(self) -> None:
+        """A faction the enum does not know never matches a configured one."""
+        request = self._create_request()
+        api_response = self._create_api_response(faction="neutral")
+        config: dict[str, Any] = {
+            ConfigKey.VERIFICATION_FACTION: "colonial",
+        }
+
+        failures = process_verification(
+            request=request,
+            api_response=api_response,
+            config=config,
+            member_display_name="TestPlayer",
+        )
+
+        assert RejectType.WRONG_FACTION in failures
+
     def test_faction_case_insensitive(self) -> None:
         """Test that faction comparison is case insensitive."""
         request = self._create_request()

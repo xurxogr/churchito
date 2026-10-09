@@ -12,6 +12,7 @@ from typing import Any
 import discord
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.schemas.config_option import ConfigOption
 
 logger = logging.getLogger(__name__)
@@ -405,7 +406,7 @@ def build_preview_data(
         "name": "PlayerName",
         "regiment": "82DK",
         "level": "45",
-        "faction": "colonial",
+        "faction": Faction.COLONIAL.api_value,
         "shard": "ABLE",
         "time": "268, 07:41",
         "war": "115",
