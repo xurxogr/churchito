@@ -62,6 +62,25 @@ class TestOptionForGame:
         assert resolved is not None
         assert resolved.choices == choices
 
+    @pytest.mark.parametrize(
+        ("game", "placeholders"),
+        [(Game.FOXHOLE, ["name", "shard"]), (Game.ANVIL, ["name"])],
+    )
+    def test_placeholders_follow_the_game(self, game: Game, placeholders: list[str]) -> None:
+        """Placeholders limited to some games are not listed for the others."""
+        option = PLAIN.model_copy(
+            update={
+                "placeholders": ["name", "shard"],
+                "placeholder_games": {"shard": frozenset({Game.FOXHOLE})},
+            }
+        )
+
+        resolved = option.for_game(game)
+
+        assert resolved is not None
+        assert resolved.placeholders == placeholders
+        assert option.placeholders == ["name", "shard"]
+
     def test_game_without_choices_hides_the_option(self) -> None:
         """A choice option with nothing to choose for the game is not shown."""
         assert PER_GAME.for_game(Game.NONE) is None

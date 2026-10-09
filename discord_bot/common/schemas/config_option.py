@@ -51,6 +51,12 @@ class ConfigOption(BaseModel):
         default=None,
         description="List of available placeholders for TEXTAREA",
     )
+    placeholder_games: dict[str, frozenset[Game]] = Field(
+        default_factory=dict,
+        description=(
+            "Placeholders that only make sense for some games; the others are listed for every game"
+        ),
+    )
     columns: list[dict[str, Any]] | None = Field(
         default=None,
         description=(
@@ -92,17 +98,24 @@ class ConfigOption(BaseModel):
             game (Game): Game the guild plays
 
         Returns:
-            ConfigOption | None: The option with the game's choices, or None when it
-                does not apply to the game (or the game has nothing to choose)
+            ConfigOption | None: The option with the game's choices and placeholders, or
+                None when it does not apply to the game (or the game has nothing to choose)
         """
         if self.games and game not in self.games:
             return None
-        if self.choices_by_game is None:
-            return self
-        choices = self.choices_by_game.get(game)
-        if not choices:
-            return None
-        return self.model_copy(update={"choices": list(choices)})
+        update: dict[str, Any] = {}
+        if self.choices_by_game is not None:
+            choices = self.choices_by_game.get(game)
+            if not choices:
+                return None
+            update["choices"] = list(choices)
+        if self.placeholders and self.placeholder_games:
+            update["placeholders"] = [
+                placeholder
+                for placeholder in self.placeholders
+                if game in self.placeholder_games.get(placeholder, frozenset({game}))
+            ]
+        return self.model_copy(update=update) if update else self
 
     def validate_value(self, value: Any) -> tuple[bool, str | None]:
         """Validate a value against this option's constraints.

@@ -2,6 +2,7 @@
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.schemas.config_option import ConfigOption
+from discord_bot.verification.config_schema.placeholders import SHARD_PLACEHOLDER_GAMES
 from discord_bot.verification.enums import ConfigKey
 
 OPTIONS: list[ConfigOption] = [
@@ -34,6 +35,7 @@ OPTIONS: list[ConfigOption] = [
             "expected_faction",
             "expected_shard",
         ],
+        placeholder_games=SHARD_PLACEHOLDER_GAMES,
         group="Verification (Ally)",
     ),
     ConfigOption(

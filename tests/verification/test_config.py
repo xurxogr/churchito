@@ -188,3 +188,26 @@ class TestShardOptionsAreFoxholeOnly:
 
         assert key in keys_for[Game.FOXHOLE]
         assert key not in keys_for[Game.ANVIL]
+
+
+class TestShardPlaceholdersAreFoxholeOnly:
+    """Anvil templates do not list the shard placeholders."""
+
+    SHARD_PLACEHOLDERS = {"shard", "expected_shard", "shard_status"}
+
+    @staticmethod
+    def _placeholders(game: Game) -> set[str]:
+        """Every placeholder the schema lists for a game."""
+        return {
+            placeholder
+            for option in VERIFICATION_CONFIG_SCHEMA.options_for_game(game)
+            for placeholder in option.placeholders or []
+        }
+
+    def test_listed_on_foxhole(self) -> None:
+        """Foxhole keeps every shard placeholder."""
+        assert self.SHARD_PLACEHOLDERS <= self._placeholders(Game.FOXHOLE)
+
+    def test_hidden_on_anvil(self) -> None:
+        """Anvil lists none of them."""
+        assert not self.SHARD_PLACEHOLDERS & self._placeholders(Game.ANVIL)
