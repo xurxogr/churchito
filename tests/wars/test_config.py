@@ -57,11 +57,16 @@ class TestWarsConfigSchema:
         """Every response and error text ships with a non-empty default."""
         text_keys = [
             ConfigKey.START_SUCCESS_TEXT,
+            ConfigKey.START_UPDATED_TEXT,
             ConfigKey.END_SUCCESS_TEXT,
             ConfigKey.STATUS_ACTIVE_TEXT,
             ConfigKey.STATUS_NONE_TEXT,
             ConfigKey.ALREADY_ACTIVE_TEXT,
             ConfigKey.NO_ACTIVE_WAR_TEXT,
+            ConfigKey.NUMBER_NOT_HIGHER_TEXT,
+            ConfigKey.INVALID_DATE_TEXT,
+            ConfigKey.DATE_IN_FUTURE_TEXT,
+            ConfigKey.END_BEFORE_START_TEXT,
             ConfigKey.NO_PERMISSION_TEXT,
         ]
         for key in text_keys:
@@ -70,7 +75,7 @@ class TestWarsConfigSchema:
             assert isinstance(option.default, str) and option.default
 
     def test_templates_only_use_known_placeholders(self) -> None:
-        """Default templates never reference a placeholder the formatter does not fill."""
+        """Default templates never reference a placeholder the option does not offer."""
         for option in WARS_CONFIG_SCHEMA.options:
             if not option.placeholders:
                 continue
@@ -78,7 +83,17 @@ class TestWarsConfigSchema:
             texts = [default] if isinstance(default, str) else list(default.values())
             for text in texts:
                 used = {part.split("}")[0] for part in text.split("{")[1:]}
-                assert used <= set(WAR_PLACEHOLDERS), f"{option.key}: {used}"
+                assert used <= set(option.placeholders), f"{option.key}: {used}"
+
+    def test_war_templates_offer_every_war_placeholder(self) -> None:
+        """Notification and response templates expose the full war placeholder list."""
+        for key in (
+            ConfigKey.STARTED_NOTIFICATION,
+            ConfigKey.ENDED_NOTIFICATION,
+            ConfigKey.START_SUCCESS_TEXT,
+            ConfigKey.END_SUCCESS_TEXT,
+        ):
+            assert OPTIONS[key].placeholders == WAR_PLACEHOLDERS
 
     def test_options_are_grouped(self) -> None:
         """Every option belongs to a group so the dashboard can lay them out."""

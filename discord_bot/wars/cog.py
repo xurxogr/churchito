@@ -14,6 +14,7 @@ from discord import app_commands
 
 from discord_bot.bot import DiscordBot
 from discord_bot.common.cogs import GuildCommandCog
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.utils import KeyedLocks, choose_command_name
 from discord_bot.wars.config import (
@@ -22,15 +23,17 @@ from discord_bot.wars.config import (
     WARS_CONFIG_SCHEMA,
     ConfigKey,
 )
+from discord_bot.wars.dates import WAR_DATE_FORMAT_HINT
 from discord_bot.wars.handlers import handle_end, handle_start, handle_status
-from discord_bot.wars.models import FACTION_MAX_LENGTH, WAR_NAME_MAX_LENGTH
+from discord_bot.wars.models import FACTION_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
 
+# Until guilds declare their game, every guild gets the Foxhole factions
 FACTION_CHOICES = [
-    app_commands.Choice(name="Colonial", value="Colonial"),
-    app_commands.Choice(name="Warden", value="Warden"),
+    app_commands.Choice(name=faction.value, value=faction.value) for faction in Faction
 ]
+DATE_ARGUMENT_MAX_LENGTH = 16  # "YYYY-MM-DD HH:MM"
 
 
 class WarsCog(GuildCommandCog):
@@ -96,20 +99,15 @@ class WarsCog(GuildCommandCog):
 
         @group.command(name="start", description="Start a new war")
         @app_commands.describe(
-            name="War name (e.g. War 120)",
-            number="Official war number",
-            faction="Faction the regiment fights for",
+            number="Official war number (must be above the last recorded war)",
+            date=f"Start date, {WAR_DATE_FORMAT_HINT}; defaults to now",
         )
-        @app_commands.choices(faction=FACTION_CHOICES)
         async def start_cmd(
             interaction: discord.Interaction,
-            name: app_commands.Range[str, 1, WAR_NAME_MAX_LENGTH],
-            number: app_commands.Range[int, 1] | None = None,
-            faction: app_commands.Range[str, 1, FACTION_MAX_LENGTH] | None = None,
+            number: app_commands.Range[int, 1],
+            date: app_commands.Range[str, 1, DATE_ARGUMENT_MAX_LENGTH] | None = None,
         ) -> None:
-            await self._handle_start(
-                interaction=interaction, name=name, number=number, faction=faction
-            )
+            await self._handle_start(interaction=interaction, number=number, date=date)
 
     def _add_end_command(self, group: app_commands.Group) -> None:
         """Add the ``end`` subcommand to the group.
@@ -119,13 +117,17 @@ class WarsCog(GuildCommandCog):
         """
 
         @group.command(name="end", description="End the active war")
-        @app_commands.describe(winner="Faction that won the war")
+        @app_commands.describe(
+            winner="Faction that won the war",
+            date=f"End date, {WAR_DATE_FORMAT_HINT}; defaults to now",
+        )
         @app_commands.choices(winner=FACTION_CHOICES)
         async def end_cmd(
             interaction: discord.Interaction,
-            winner: app_commands.Range[str, 1, FACTION_MAX_LENGTH] | None = None,
+            winner: app_commands.Range[str, 1, FACTION_MAX_LENGTH],
+            date: app_commands.Range[str, 1, DATE_ARGUMENT_MAX_LENGTH] | None = None,
         ) -> None:
-            await self._handle_end(interaction=interaction, winner_faction=winner)
+            await self._handle_end(interaction=interaction, winner_faction=winner, date=date)
 
     def _add_status_command(self, group: app_commands.Group) -> None:
         """Add the ``status`` subcommand to the group.
@@ -141,35 +143,30 @@ class WarsCog(GuildCommandCog):
     # ===== COMMAND HANDLERS (see wars.handlers) =====
 
     async def _handle_start(
-        self,
-        *,
-        interaction: discord.Interaction,
-        name: str,
-        number: int | None,
-        faction: str | None,
+        self, *, interaction: discord.Interaction, number: int, date: str | None
     ) -> None:
         """Start a war.
 
         Args:
             interaction (discord.Interaction): Discord interaction.
-            name (str): War name.
-            number (int | None): Official war number.
-            faction (str | None): Faction the regiment fights for.
+            number (int): Official war number.
+            date (str | None): Start date as typed, or None for now.
         """
-        await handle_start(
-            cog=self, interaction=interaction, name=name, number=number, faction=faction
-        )
+        await handle_start(cog=self, interaction=interaction, number=number, date=date)
 
     async def _handle_end(
-        self, *, interaction: discord.Interaction, winner_faction: str | None
+        self, *, interaction: discord.Interaction, winner_faction: str, date: str | None
     ) -> None:
         """End the active war.
 
         Args:
             interaction (discord.Interaction): Discord interaction.
-            winner_faction (str | None): Faction that won.
+            winner_faction (str): Faction that won.
+            date (str | None): End date as typed, or None for now.
         """
-        await handle_end(cog=self, interaction=interaction, winner_faction=winner_faction)
+        await handle_end(
+            cog=self, interaction=interaction, winner_faction=winner_faction, date=date
+        )
 
     async def _handle_status(self, *, interaction: discord.Interaction) -> None:
         """Show the active war.

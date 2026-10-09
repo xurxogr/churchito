@@ -1,29 +1,76 @@
 """Service for war operations.
 
-The service owns the "one active war per guild" rule and every read the
-cog, the dashboard and the future internal API need. It works on a session
-the caller provides and never touches Discord, so the same code serves a
-slash command and an HTTP endpoint.
+The service owns the rules of a guild's war history and every read the cog,
+the dashboard and the future internal API need:
 
-Concurrency note: the uniqueness check and the insert are two statements,
-so two simultaneous starts for the same guild must be serialized by the
-caller (the cog holds a per-guild lock around each call).
+* one active war per guild (started, not ended);
+* war numbers only go up, gaps allowed;
+* no instant in the future, and a war ends strictly after it started;
+* starting the active war again with a date corrects its start.
+
+It works on a session the caller provides and never touches Discord, so the
+same code serves a slash command and an HTTP endpoint.
+
+Concurrency note: the checks and the write are separate statements, so two
+simultaneous starts for the same guild must be serialized by the caller (the
+cog holds a per-guild lock around each call).
 """
 
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.common.utils.time import ensure_utc
-from discord_bot.wars.exceptions import NoActiveWarError, WarAlreadyActiveError
+from discord_bot.wars.exceptions import (
+    NoActiveWarError,
+    WarAlreadyActiveError,
+    WarDateInFutureError,
+    WarEndBeforeStartError,
+    WarNumberNotHigherError,
+)
 from discord_bot.wars.models import War
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_HISTORY_LIMIT = 20
+WAR_NAME_TEMPLATE = "War {number}"
+
+
+class WarStart(NamedTuple):
+    """Outcome of ``start_war``: the war and whether it was just created."""
+
+    war: War
+    created: bool
+
+
+def war_name(number: int) -> str:
+    """Display name of a war from its number.
+
+    Args:
+        number (int): Official war number
+
+    Returns:
+        str: The name, e.g. ``War 120``
+    """
+    return WAR_NAME_TEMPLATE.format(number=number)
+
+
+def _reject_future(instant: datetime, now: datetime) -> None:
+    """Refuse an instant that has not happened yet.
+
+    Args:
+        instant (datetime): Start or end instant to check
+        now (datetime): Current instant
+
+    Raises:
+        WarDateInFutureError: If ``instant`` is after ``now``
+    """
+    if instant > now:
+        raise WarDateInFutureError(instant)
 
 
 class WarService:
@@ -50,6 +97,21 @@ class WarService:
             select(War).where(War.guild_id == guild_id, War.ended_at.is_(None))
         )
         return result.scalar_one_or_none()
+
+    async def get_last_war_number(self, guild_id: int) -> int | None:
+        """Highest war number recorded in a guild, active or ended.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            int | None: The number, or None when the guild has no wars yet
+        """
+        result = await self._session.execute(
+            select(func.max(War.number)).where(War.guild_id == guild_id)
+        )
+        value = result.scalar_one_or_none()
+        return int(value) if value is not None else None
 
     async def get_by_id(self, war_id: int) -> War | None:
         """Look a war up by primary key.
@@ -86,51 +148,64 @@ class WarService:
         self,
         *,
         guild_id: int,
-        name: str,
+        number: int,
         started_by: int,
-        number: int | None = None,
-        faction: str | None = None,
         started_at: datetime | None = None,
-    ) -> War:
-        """Open a new war in a guild.
+    ) -> WarStart:
+        """Open a new war in a guild, or correct the start of the active one.
+
+        Starting the number of the active war again with an explicit date
+        moves its start to that date instead of failing.
 
         Args:
             guild_id (int): Guild ID
-            name (str): Display name of the war
+            number (int): Official war number, above every war recorded so far
             started_by (int): Discord user ID of whoever started it
-            number (int | None): Optional war number
-            faction (str | None): Optional faction the guild plays for
             started_at (datetime | None): Start instant; defaults to now
 
         Returns:
-            War: The persisted war
+            WarStart: The war and whether it was created (False on a correction)
 
         Raises:
-            WarAlreadyActiveError: If the guild already has an active war
+            WarDateInFutureError: If the start instant has not happened yet
+            WarAlreadyActiveError: If another war is active in the guild
+            WarNumberNotHigherError: If the number is not above the last recorded war
         """
+        now = datetime.now(UTC)
+        start = started_at or now
+        _reject_future(instant=start, now=now)
+
         active = await self.get_active_war(guild_id)
         if active is not None:
+            if active.number == number and started_at is not None:
+                active.started_at = start
+                await self._session.flush()
+                logger.info(f"[{guild_id}] War {number} start moved to {start} by {started_by}")
+                return WarStart(war=active, created=False)
             raise WarAlreadyActiveError(active)
+
+        last_number = await self.get_last_war_number(guild_id)
+        if last_number is not None and number <= last_number:
+            raise WarNumberNotHigherError(number=number, last_number=last_number)
 
         war = War(
             guild_id=guild_id,
-            name=name,
+            name=war_name(number),
             number=number,
-            faction=faction,
             started_by=started_by,
-            started_at=started_at or datetime.now(UTC),
+            started_at=start,
         )
         self._session.add(war)
         await self._session.flush()
-        logger.info(f"[{guild_id}] War started: {name!r} (ID: {war.id}) by {started_by}")
-        return war
+        logger.info(f"[{guild_id}] War {number} started (ID: {war.id}) by {started_by}")
+        return WarStart(war=war, created=True)
 
     async def end_war(
         self,
         *,
         guild_id: int,
         ended_by: int,
-        winner_faction: str | None = None,
+        winner_faction: str,
         ended_at: datetime | None = None,
     ) -> War:
         """Close the active war of a guild.
@@ -138,24 +213,26 @@ class WarService:
         Args:
             guild_id (int): Guild ID
             ended_by (int): Discord user ID of whoever ended it
-            winner_faction (str | None): Optional winning faction
+            winner_faction (str): Faction that won the war
             ended_at (datetime | None): End instant; defaults to now
 
         Returns:
             War: The updated war
 
         Raises:
+            WarDateInFutureError: If the end instant has not happened yet
             NoActiveWarError: If the guild has no active war
-            ValueError: If the end instant is before the start
+            WarEndBeforeStartError: If the end instant is not after the start
         """
+        now = datetime.now(UTC)
+        end = ended_at or now
+        _reject_future(instant=end, now=now)
+
         war = await self.get_active_war(guild_id)
         if war is None:
             raise NoActiveWarError(guild_id)
-
-        end = ended_at or datetime.now(UTC)
-        started_at = ensure_utc(war.started_at)
-        if end < started_at:
-            raise ValueError(f"War cannot end ({end}) before it started ({started_at})")
+        if end <= ensure_utc(war.started_at):
+            raise WarEndBeforeStartError(war=war, ended_at=end)
 
         war.ended_at = end
         war.ended_by = ended_by

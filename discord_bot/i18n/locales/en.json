@@ -217,6 +217,11 @@
           "description": "Ephemeral message shown to the user after starting a war",
           "default": "War **{name}** started."
         },
+        "start_updated_text": {
+          "name": "Start corrected response",
+          "description": "Ephemeral message shown when the active war is started again with a new date",
+          "default": "War **{name}** now starts at {started_at}."
+        },
         "end_success_text": {
           "name": "End response",
           "description": "Ephemeral message shown to the user after ending a war",
@@ -241,6 +246,26 @@
           "name": "No active war",
           "description": "Message when ending a war while none is active",
           "default": "There is no active war to end."
+        },
+        "number_not_higher_text": {
+          "name": "War number not higher",
+          "description": "Message when the war number is not above the last recorded war",
+          "default": "War number {number} must be higher than the last recorded war ({last_number})."
+        },
+        "invalid_date_text": {
+          "name": "Invalid date",
+          "description": "Message when the date argument cannot be read",
+          "default": "Invalid date **{date}**. Use YYYY-MM-DD or YYYY-MM-DD HH:MM (UTC)."
+        },
+        "date_in_future_text": {
+          "name": "Date in the future",
+          "description": "Message when the start or end date has not happened yet",
+          "default": "The date **{date}** is in the future."
+        },
+        "end_before_start_text": {
+          "name": "End before start",
+          "description": "Message when the end date is not after the start of the active war",
+          "default": "The end date must be after the start of **{name}** ({started_at})."
         },
         "no_permission_text": {
           "name": "No permission",

@@ -1,5 +1,6 @@
 """Tests for WarsCog: registration, permissions, start/end/status and events."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,9 +9,11 @@ import pytest
 from sqlalchemy import select
 
 from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.enums.faction import Faction
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
+from discord_bot.common.utils.time import ensure_utc
 from discord_bot.wars import notifications
 from discord_bot.wars.cog import WarsCog, setup, teardown
 from discord_bot.wars.config import COG_NAME, WARS_CONFIG_SCHEMA, ConfigKey
@@ -21,6 +24,8 @@ GUILD_ID = 123456789
 MANAGER_ROLE_ID = 100
 MEMBER_ID = 111222333
 CHANNEL_ID = 555
+WARDEN = Faction.WARDEN.value
+COLONIAL = Faction.COLONIAL.value
 
 
 async def set_config(db: DatabaseService, *, enabled: bool = True, **values: Any) -> None:
@@ -219,15 +224,32 @@ class TestRegisterGuildCommands:
             patch.object(wars_cog, "_handle_end", new=AsyncMock()) as end,
             patch.object(wars_cog, "_handle_status", new=AsyncMock()) as status,
         ):
-            await commands["start"].callback(mock_interaction, "War 120", 120, "Colonial")
-            await commands["end"].callback(mock_interaction, "Warden")
+            await commands["start"].callback(mock_interaction, 120, "2026-10-01")
+            await commands["end"].callback(mock_interaction, "Warden", None)
             await commands["status"].callback(mock_interaction)
 
-        start.assert_awaited_once_with(
-            interaction=mock_interaction, name="War 120", number=120, faction="Colonial"
+        start.assert_awaited_once_with(interaction=mock_interaction, number=120, date="2026-10-01")
+        end.assert_awaited_once_with(
+            interaction=mock_interaction, winner_faction="Warden", date=None
         )
-        end.assert_awaited_once_with(interaction=mock_interaction, winner_faction="Warden")
         status.assert_awaited_once_with(interaction=mock_interaction)
+
+    async def test_end_offers_the_factions_as_choices(
+        self, wars_cog: WarsCog, mock_guild: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """The winner argument is a required choice between the known factions."""
+        await set_config(test_database)
+        await wars_cog._register_guild_commands(mock_guild)
+        group = wars_cog.bot.tree.add_command.call_args[0][0]
+        commands = {command.name: command for command in group.commands}
+        winner = commands["end"].parameters[0]
+
+        assert winner.name == "winner"
+        assert winner.required is True
+        assert [choice.value for choice in winner.choices] == [f.value for f in Faction]
+        assert [p.name for p in commands["start"].parameters] == ["number", "date"]
+        assert commands["start"].parameters[0].required is True
+        assert commands["start"].parameters[1].required is False
 
 
 # ===== AUTHORIZATION =====
@@ -262,9 +284,7 @@ class TestAuthorization:
         """An empty role list grants nobody, even members with roles."""
         await set_config(test_database)
 
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction=None
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
 
         assert sent_text(mock_interaction) == "You don't have permission to perform this action."
         assert await fetch_wars(test_database) == []
@@ -280,7 +300,7 @@ class TestAuthorization:
         await set_config(test_database, manage_roles=[MANAGER_ROLE_ID], no_permission_text="Nope.")
         mock_member.roles = []
 
-        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=None)
+        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=WARDEN, date=None)
 
         assert sent_text(mock_interaction) == "Nope."
 
@@ -313,14 +333,12 @@ class TestStart:
         mock_channel: MagicMock,
         test_database: DatabaseService,
     ) -> None:
-        """The war is persisted with the given data and WAR_STARTED carries plain data."""
+        """The war is persisted with a derived name and WAR_STARTED carries plain data."""
         await set_config(
             test_database, manage_roles=[MANAGER_ROLE_ID], notification_channel=CHANNEL_ID
         )
 
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=120, faction="Colonial"
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
 
         wars = await fetch_wars(test_database)
         assert len(wars) == 1
@@ -328,7 +346,7 @@ class TestStart:
         assert (war.name, war.number, war.faction, war.started_by) == (
             "War 120",
             120,
-            "Colonial",
+            None,
             MEMBER_ID,
         )
         assert war.ended_at is None
@@ -342,6 +360,19 @@ class TestStart:
         assert payload["guild_id"] == GUILD_ID
         assert payload["name"] == "War 120"
 
+    async def test_start_with_date(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """The optional date sets the start instant (UTC)."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+
+        await wars_cog._handle_start(
+            interaction=mock_interaction, number=120, date="2026-10-01 18:30"
+        )
+
+        (war,) = await fetch_wars(test_database)
+        assert ensure_utc(war.started_at) == datetime(2026, 10, 1, 18, 30, tzinfo=UTC)
+
     async def test_start_without_channel_sends_no_notification(
         self,
         wars_cog: WarsCog,
@@ -352,9 +383,7 @@ class TestStart:
         """Without a notification channel only the ephemeral answer is sent."""
         await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
 
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction=None
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
 
         mock_channel.send.assert_not_called()
         assert len(await fetch_wars(test_database)) == 1
@@ -364,21 +393,84 @@ class TestStart:
     ) -> None:
         """A second start names the active war and stores nothing."""
         await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction=None
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
         mock_interaction.response.send_message.reset_mock()
         wars_cog.bot.event_bus.emit.reset_mock()
 
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 121", number=None, faction=None
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=121, date=None)
 
         assert sent_text(mock_interaction) == (
             "**War 120** is still active. End it before starting a new war."
         )
         assert len(await fetch_wars(test_database)) == 1
         wars_cog.bot.event_bus.emit.assert_not_called()
+
+    async def test_start_active_number_with_date_corrects_start(
+        self,
+        wars_cog: WarsCog,
+        mock_interaction: MagicMock,
+        mock_channel: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """Repeating the active number with a date moves the start quietly."""
+        await set_config(
+            test_database, manage_roles=[MANAGER_ROLE_ID], notification_channel=CHANNEL_ID
+        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
+        mock_interaction.response.send_message.reset_mock()
+        mock_channel.send.reset_mock()
+        wars_cog.bot.event_bus.emit.reset_mock()
+
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date="2026-10-01")
+
+        (war,) = await fetch_wars(test_database)
+        assert ensure_utc(war.started_at) == datetime(2026, 10, 1, tzinfo=UTC)
+        assert sent_text(mock_interaction) == "War **War 120** now starts at 2026-10-01 00:00."
+        mock_channel.send.assert_not_called()
+        wars_cog.bot.event_bus.emit.assert_not_called()
+
+    async def test_start_number_not_above_last_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """Once war 60 ended, 59 is refused with both numbers in the message."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+        await wars_cog._handle_start(interaction=mock_interaction, number=60, date="2026-10-01")
+        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=WARDEN, date=None)
+        mock_interaction.response.send_message.reset_mock()
+        wars_cog.bot.event_bus.emit.reset_mock()
+
+        await wars_cog._handle_start(interaction=mock_interaction, number=59, date=None)
+
+        assert sent_text(mock_interaction) == (
+            "War number 59 must be higher than the last recorded war (60)."
+        )
+        assert len(await fetch_wars(test_database)) == 1
+        wars_cog.bot.event_bus.emit.assert_not_called()
+
+    async def test_start_invalid_date_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """A date the parser does not understand is answered before touching the database."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date="yesterday")
+
+        assert sent_text(mock_interaction) == (
+            "Invalid date **yesterday**. Use YYYY-MM-DD or YYYY-MM-DD HH:MM (UTC)."
+        )
+        assert await fetch_wars(test_database) == []
+
+    async def test_start_future_date_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """A start in the future is refused with the date echoed back."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+        future = (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%d")
+
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=future)
+
+        assert sent_text(mock_interaction) == f"The date **{future} 00:00** is in the future."
+        assert await fetch_wars(test_database) == []
 
 
 # ===== END =====
@@ -398,27 +490,27 @@ class TestEnd:
         await set_config(
             test_database, manage_roles=[MANAGER_ROLE_ID], notification_channel=CHANNEL_ID
         )
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction="Colonial"
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date="2026-10-01")
         mock_interaction.response.send_message.reset_mock()
         mock_channel.send.reset_mock()
         wars_cog.bot.event_bus.emit.reset_mock()
 
-        await wars_cog._handle_end(interaction=mock_interaction, winner_faction="Colonial")
+        await wars_cog._handle_end(
+            interaction=mock_interaction, winner_faction=COLONIAL, date="2026-10-04 12:00"
+        )
 
         (war,) = await fetch_wars(test_database)
-        assert war.ended_at is not None
+        assert ensure_utc(war.ended_at) == datetime(2026, 10, 4, 12, 0, tzinfo=UTC)
         assert war.ended_by == MEMBER_ID
-        assert war.winner_faction == "Colonial"
-        assert sent_text(mock_interaction) == "War **War 120** ended after <1m."
+        assert war.winner_faction == COLONIAL
+        assert sent_text(mock_interaction) == "War **War 120** ended after 3d 12h."
         embed = mock_channel.send.call_args.kwargs["embed"]
         assert embed.title == "🏁 War 120 has ended"
-        assert embed.description == "Result: Victory. Duration: <1m"
+        assert embed.description == "Result: Unknown. Duration: 3d 12h"
         event_type, payload = wars_cog.bot.event_bus.emit.call_args[0]
         assert event_type == EventType.WAR_ENDED
         assert payload["war_id"] == war.id
-        assert payload["winner_faction"] == "Colonial"
+        assert payload["winner_faction"] == COLONIAL
         assert payload["ended_at"] is not None
 
     async def test_end_without_active_war(
@@ -427,10 +519,63 @@ class TestEnd:
         """Ending with nothing active answers the configured text and emits nothing."""
         await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
 
-        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=None)
+        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=WARDEN, date=None)
 
         assert sent_text(mock_interaction) == "There is no active war to end."
         wars_cog.bot.event_bus.emit.assert_not_called()
+
+    async def test_end_before_start_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """An end date at or before the start keeps the war open."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+        await wars_cog._handle_start(
+            interaction=mock_interaction, number=120, date="2026-10-05 10:00"
+        )
+        mock_interaction.response.send_message.reset_mock()
+        wars_cog.bot.event_bus.emit.reset_mock()
+
+        await wars_cog._handle_end(
+            interaction=mock_interaction, winner_faction=WARDEN, date="2026-10-01"
+        )
+
+        assert sent_text(mock_interaction) == (
+            "The end date must be after the start of **War 120** (2026-10-05 10:00)."
+        )
+        (war,) = await fetch_wars(test_database)
+        assert war.ended_at is None
+        wars_cog.bot.event_bus.emit.assert_not_called()
+
+    async def test_end_invalid_date_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """A malformed date is answered and the war stays open."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
+        mock_interaction.response.send_message.reset_mock()
+
+        await wars_cog._handle_end(
+            interaction=mock_interaction, winner_faction=WARDEN, date="01/10/2026"
+        )
+
+        assert "Invalid date **01/10/2026**" in sent_text(mock_interaction)
+        (war,) = await fetch_wars(test_database)
+        assert war.ended_at is None
+
+    async def test_end_future_date_is_rejected(
+        self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
+    ) -> None:
+        """An end in the future is refused."""
+        await set_config(test_database, manage_roles=[MANAGER_ROLE_ID])
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
+        mock_interaction.response.send_message.reset_mock()
+        future = (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%d %H:%M")
+
+        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=WARDEN, date=future)
+
+        assert sent_text(mock_interaction) == f"The date **{future}** is in the future."
+        (war,) = await fetch_wars(test_database)
+        assert war.ended_at is None
 
 
 # ===== STATUS =====
@@ -446,26 +591,22 @@ class TestStatus:
         await set_config(
             test_database,
             manage_roles=[MANAGER_ROLE_ID],
-            status_active_text="{name} / {status} / {faction}",
+            status_active_text="{name} / {status} / {number}",
         )
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction="Warden"
-        )
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date=None)
         mock_interaction.response.send_message.reset_mock()
 
         await wars_cog._handle_status(interaction=mock_interaction)
 
-        assert sent_text(mock_interaction) == "War 120 / Active / Warden"
+        assert sent_text(mock_interaction) == "War 120 / Active / 120"
 
     async def test_status_after_end_reports_none(
         self, wars_cog: WarsCog, mock_interaction: MagicMock, test_database: DatabaseService
     ) -> None:
         """Once ended, the war no longer shows as active."""
         await set_config(test_database, manage_roles=[MANAGER_ROLE_ID], status_none_text="Peace.")
-        await wars_cog._handle_start(
-            interaction=mock_interaction, name="War 120", number=None, faction=None
-        )
-        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=None)
+        await wars_cog._handle_start(interaction=mock_interaction, number=120, date="2026-10-01")
+        await wars_cog._handle_end(interaction=mock_interaction, winner_faction=WARDEN, date=None)
         mock_interaction.response.send_message.reset_mock()
 
         await wars_cog._handle_status(interaction=mock_interaction)

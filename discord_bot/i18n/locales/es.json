@@ -217,6 +217,11 @@
           "description": "Mensaje efímero mostrado al usuario tras iniciar una guerra",
           "default": "Guerra **{name}** iniciada."
         },
+        "start_updated_text": {
+          "name": "Respuesta al corregir el inicio",
+          "description": "Mensaje efímero mostrado al volver a iniciar la guerra activa con una fecha nueva",
+          "default": "La guerra **{name}** ahora empieza el {started_at}."
+        },
         "end_success_text": {
           "name": "Respuesta al terminar",
           "description": "Mensaje efímero mostrado al usuario tras terminar una guerra",
@@ -241,6 +246,26 @@
           "name": "Sin guerra activa",
           "description": "Mensaje al terminar una guerra cuando no hay ninguna activa",
           "default": "No hay ninguna guerra activa que terminar."
+        },
+        "number_not_higher_text": {
+          "name": "Número de guerra no superior",
+          "description": "Mensaje cuando el número de guerra no supera al de la última registrada",
+          "default": "El número de guerra {number} debe ser mayor que el de la última registrada ({last_number})."
+        },
+        "invalid_date_text": {
+          "name": "Fecha no válida",
+          "description": "Mensaje cuando no se puede leer la fecha indicada",
+          "default": "Fecha no válida **{date}**. Usa AAAA-MM-DD o AAAA-MM-DD HH:MM (UTC)."
+        },
+        "date_in_future_text": {
+          "name": "Fecha en el futuro",
+          "description": "Mensaje cuando la fecha de inicio o fin aún no ha llegado",
+          "default": "La fecha **{date}** está en el futuro."
+        },
+        "end_before_start_text": {
+          "name": "Fin anterior al inicio",
+          "description": "Mensaje cuando la fecha de fin no es posterior al inicio de la guerra activa",
+          "default": "La fecha de fin debe ser posterior al inicio de **{name}** ({started_at})."
         },
         "no_permission_text": {
           "name": "Sin permiso",
