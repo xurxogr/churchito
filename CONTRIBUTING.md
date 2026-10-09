@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing! This guide explains how to set up your development environment, run tests, and follow our code standards.
 
-**Last Updated:** 2026-05-17
+**Last Updated:** 2026-10-09
 
 ## Prerequisites
 
@@ -78,7 +78,7 @@ Utility scripts in `/scripts` directory:
 
 ### Running Tests
 
-Tests are run using pytest with coverage reporting enabled by default (98%+ coverage required).
+Tests are run using pytest with coverage reporting enabled by default (97%+ coverage required, enforced by `fail_under` in `pyproject.toml`).
 
 ```bash
 # Run all tests with coverage
@@ -218,6 +218,45 @@ def get_config():
 
 Rationale: Ensures imports happen once during module load, enables static analysis, prevents circular dependencies at runtime.
 
+Only use inline imports when there is a **circular import issue** that cannot be resolved otherwise.
+
+### Data Models (CRITICAL)
+
+Use Pydantic models with `extra="forbid"`, NOT dataclasses:
+
+```python
+# WRONG
+@dataclass
+class CheckResult:
+    check_type: RejectType
+    passed: bool
+
+# CORRECT
+from pydantic import BaseModel, ConfigDict
+
+class CheckResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    check_type: RejectType
+    passed: bool
+```
+
+Rationale: Pydantic provides validation, serialization, and strict schema enforcement.
+
+### Named Parameters (CRITICAL)
+
+ALWAYS use named parameters for functions with more than one parameter:
+
+```python
+# WRONG
+is_auto_reject_enabled(config, reason)
+
+# CORRECT
+is_auto_reject_enabled(config=config, reason=reason)
+```
+
+Rationale: Named parameters make code self-documenting and prevent parameter order bugs.
+
 ### Code Quality Checklist
 
 Before marking work complete:
@@ -233,7 +272,7 @@ Before marking work complete:
 
 ## Testing Requirements
 
-### Minimum Coverage: 98%
+### Minimum Coverage: 97%
 
 Test your changes thoroughly:
 
@@ -248,7 +287,7 @@ Follow this workflow for new features:
 1. **RED** - Write test first, it should FAIL
 2. **GREEN** - Write minimal implementation to PASS
 3. **IMPROVE** - Refactor while keeping tests passing
-4. **VERIFY** - Ensure 80%+ coverage
+4. **VERIFY** - Ensure 97%+ coverage
 
 Example:
 
@@ -275,49 +314,19 @@ async def test_create_verification_request_stores_user_id(db_session):
 
 ```
 discord_bot/
-├── __main__.py                 # Entry point (async launcher)
-├── bot.py                      # DiscordBot class, cog loading
-├── common/                     # Shared infrastructure
-│   ├── core/                   # Settings, logging, app configuration
-│   ├── models/                 # SQLAlchemy ORM models
-│   ├── services/               # Database, config, event bus
-│   ├── schemas/                # Pydantic schemas
-│   ├── enums/                  # Event types, config option types
-│   └── utils/                  # Utilities (message handling)
-├── verification/               # Verification module
-│   ├── cog.py                  # Discord event handler
-│   ├── service.py              # Database CRUD operations
-│   ├── handlers/               # Async event handlers
-│   ├── models/                 # VerificationRequest ORM model
-│   └── formatters.py           # Embed/message formatting
-├── purge/                      # User purge/cleanup module
-│   ├── cog.py                  # Commands and events
-│   ├── service.py              # Business logic
-│   ├── models/                 # PurgeRecord, PurgeUserResult
-│   ├── execution.py            # Purge execution engine
-│   └── views.py                # Button views for confirmations
-├── stockpile/                  # Stockpile management module
-│   ├── cog.py                  # Commands for stockpile CRUD
-│   ├── service.py              # Business logic
-│   ├── models/                 # Stockpile ORM model
-│   ├── formatters.py           # Embed formatting
-│   └── config.py               # Config schema with sections
-├── roles/                      # Reaction roles module
-│   ├── cog.py                  # Commands + event handlers
-│   ├── service.py              # CRUD operations
-│   ├── models/                 # ReactionPanel ORM model
-│   ├── formatters.py           # Embed/message formatting
-│   └── config.py               # Config schema
-├── autoname/                   # Automatic username management
-│   ├── cog.py                  # Auto-rename on join
-│   └── service.py              # Name formatting logic
-└── web/                        # FastAPI dashboard
-    ├── app.py                  # App factory, middleware setup
-    ├── auth/                   # OAuth2 with Discord
-    ├── middleware/             # Security, rate limiting, CSRF
-    ├── routers/                # API endpoints
-    ├── templates/              # Jinja2 HTML templates
-    └── static/                 # CSS, JavaScript
+├── __main__.py, bot.py   # Process, startup, guild reconcile, error handling
+├── common/               # Shared: settings, models (guild*), services, utils, GuildCommandCog
+├── health/               # HealthChecker (drift repair), GatewayWatchdog, status
+├── i18n/                 # I18nService + locales/{en,es}.json, SchemaTranslator
+├── verification/         # Screenshot/OCR member verification (largest cog)
+├── purge/                # War-end / global member purge with mod votes
+├── stockpile/            # Foxhole stockpile codes per hex/city
+├── roles/                # Reaction-role panels (also editable from web)
+├── derived_roles/        # Role implies/requires/incompatible rules
+├── autoname/             # Nickname formatting on role change
+├── wars/                 # /war start|end|status, emits WAR_STARTED/WAR_ENDED
+├── activity/             # Voice time per war + roles by voice hours
+└── web/                  # FastAPI dashboard (config only)
 ```
 
 <!-- END AUTO-GENERATED -->
@@ -481,7 +490,7 @@ git push -u origin feature/my-feature
 
 5. **PR checklist:**
    - [ ] All tests pass
-   - [ ] Coverage >= 80%
+   - [ ] Coverage >= 97%
    - [ ] No linting errors
    - [ ] Type checking passes
    - [ ] Codemaps updated (if architecture changed)

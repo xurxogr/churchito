@@ -15,6 +15,7 @@
     "log_format": "[%(asctime)s] %(levelname)s [%(name)s] %(message)s",
     "date_format": "%Y-%m-%d %H:%M:%S",
     "rotate_logs": false,
+    "log_retention_days": 30,
     "log_file": null
   },
   "database": {
@@ -33,12 +34,15 @@
     "redirect_uri": "http://localhost:8000/auth/callback",
     "owner_ids": [],
     "https_only": true,
-    "session_max_age": 7200
+    "session_max_age": 7200,
+    "trusted_hosts": ["127.0.0.1"],
+    "rate_limit_enabled": true
   },
   "verification": {
     "api_url": "",
     "api_key": "",
-    "api_timeout": 30
+    "api_timeout": 30,
+    "sync_url": ""
   },
   "cogs": {
     "verification": true,
@@ -46,7 +50,9 @@
     "purge": true,
     "stockpile": true,
     "roles": true,
-    "derived_roles": true
+    "derived_roles": true,
+    "wars": true,
+    "activity": true
   },
   "health": {
     "interval_minutes": 60,

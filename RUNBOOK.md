@@ -27,12 +27,13 @@ The easiest way to deploy is using Docker Compose with PostgreSQL:
 cp .env.example .env
 # Edit .env and set POSTGRES_PASSWORD
 
-# 2. Create configuration
-mkdir -p config
-cp docs/config/config.example.json config/config.json
-# Edit config/config.json and set your bot token
+# 2. Create configuration (both files are mounted read-only into the bot container)
+cp docs/config/config.example.json config.json
+echo '{}' > purge.json
+# Edit config.json and set your bot token
 
-# 3. Start services
+# 3. Build the image with git info embedded, then start services
+./docker-build.sh
 docker-compose up -d
 
 # 4. Check status
@@ -41,11 +42,11 @@ docker-compose logs bot
 ```
 
 **Services started:**
-- `bot` - Discord bot with FastAPI dashboard (port 8000)
-- `db` - PostgreSQL 17 database
-- Volumes: `bot_data`, `bot_logs`, `postgres_data`
+- `bot` - Discord bot with FastAPI dashboard (`discord-bot:latest`, published on `127.0.0.1:${WEB_PORT:-8000}`)
+- `db` - PostgreSQL 17 database (`postgres:17-alpine`, user and database `discord`, password from `POSTGRES_PASSWORD`)
+- Volumes: `bot_data` (`/app/data`), `bot_logs` (`/app/logs`), `postgres_data`
 
-**Health Check:** The bot includes health check endpoint at `http://localhost:8000/health`
+**Health Check:** Docker polls `http://localhost:8000/health` every 30s (3 retries); the bot starts only after `db` passes `pg_isready`.
 
 <!-- END AUTO-GENERATED -->
 
@@ -122,8 +123,17 @@ docker-compose up -d --no-deps --build bot
 ```bash
 # Check bot is running and responding
 curl http://localhost:8000/health
-# Response: {"status": "ok"}
 ```
+
+- **200** when healthy, **503** when the bot is closed, the gateway has been lost for too long or the self-check died.
+- Clients outside loopback only get `{"status": "ok"}` or `{"status": "error"}`.
+- Loopback clients (e.g. `docker-compose exec bot ...`) get the full vitals: `status`, `gateway` (`connected`/`disconnected`/`closed`), `disconnected_for_seconds`, `latency_ms`, `guilds`, `health_check` (`disabled`/`running`/`stopped`) and `problems`.
+- Without a bot (web-only runs) it always answers `{"status": "ok"}`.
+
+### In-Process Self-Checks
+
+- `HEALTH__INTERVAL_MINUTES` (default `0` = off, minimum `5`): compares loaded cogs and guild commands with Discord and repairs drift.
+- `HEALTH__GATEWAY_TIMEOUT_MINUTES` (default `10`, `0` = off): exits the process when the gateway stays disconnected that long, so the container restarts it.
 
 ### Discord Bot Connection
 
@@ -149,9 +159,12 @@ import asyncio
 from discord_bot.common.services import DatabaseService
 from discord_bot.common.core import get_settings
 
-settings = get_settings()
-db = DatabaseService(settings.database)
-asyncio.run(db.init())
+async def main():
+    db = DatabaseService(get_settings().database)
+    await db.initialize()
+    await db.close()
+
+asyncio.run(main())
 print('Database connection successful')
 "
 ```
@@ -178,69 +191,73 @@ docker-compose logs db | tail -50
 
 ### Environment Variables
 
-<!-- AUTO-GENERATED: From README.md Variables section -->
+<!-- AUTO-GENERATED: From discord_bot/common/core/settings/ and discord_bot/purge/settings.py -->
 
 | Variable | Description | Default | Required |
 |----------|-------------|---------|----------|
 | `BOT__TOKEN` | Discord bot token | (none) | **YES** |
 | `BOT__COMMAND_PREFIX` | Prefix for text commands | `!` | No |
 | `BOT__OWNER_ID` | Owner ID (for owner-only commands) | `null` | No |
+| `BOT__EVENT_LOOP_WARNING_THRESHOLD` | Event loop delay in seconds that triggers a warning | `0.5` | No |
 | `DATABASE__URL` | Database connection string | `sqlite+aiosqlite:///data/bot.db` | No |
 | `DATABASE__ECHO` | Log SQL queries | `false` | No |
+| `DATABASE__POOL_RECYCLE` | Seconds before a pooled connection is recycled | `3600` | No |
 | `WEB__ENABLED` | Enable web dashboard | `false` | No |
 | `WEB__HOST` | Web server host | `0.0.0.0` | No |
 | `WEB__PORT` | Web server port | `8000` | No |
-| `WEB__SECRET_KEY` | Session secret (required if web enabled) | (none) | If `WEB__ENABLED=true` |
-| `WEB__CLIENT_ID` | Discord OAuth2 Client ID (required if web enabled) | (none) | If `WEB__ENABLED=true` |
-| `WEB__CLIENT_SECRET` | Discord OAuth2 Client Secret (required if web enabled) | (none) | If `WEB__ENABLED=true` |
+| `WEB__ROOT_PATH` | Base path when served behind a proxy (e.g. `/bot`) | (empty) | No |
+| `WEB__SECRET_KEY` | Session secret, 32+ random characters | auto-generated per process | If web enabled with `WEB__HTTPS_ONLY=true` |
+| `WEB__CLIENT_ID` | Discord OAuth2 Client ID | (none) | If `WEB__ENABLED=true` |
+| `WEB__CLIENT_SECRET` | Discord OAuth2 Client Secret | (none) | If `WEB__ENABLED=true` |
 | `WEB__REDIRECT_URI` | OAuth2 callback URL | `http://localhost:8000/auth/callback` | No |
 | `WEB__OWNER_IDS` | JSON array of admin user IDs | `[]` | No |
 | `WEB__HTTPS_ONLY` | Require HTTPS for cookies | `true` | No |
+| `WEB__SESSION_MAX_AGE` | Session lifetime in seconds | `7200` | No |
+| `WEB__TRUSTED_HOSTS` | Proxies trusted for `X-Forwarded-*` headers (JSON array); `*` lets clients forge their IP | `["127.0.0.1"]` | No |
+| `WEB__RATE_LIMIT_ENABLED` | In-memory rate limiting (per process) | `true` | No |
 | `VERIFICATION__API_URL` | OCR verification API endpoint | (empty) | No |
-| `VERIFICATION__API_KEY` | OCR verification API key | (empty) | No |
+| `VERIFICATION__API_KEY` | OCR verification API key (`X-API-Key`) | (empty) | No |
 | `VERIFICATION__API_TIMEOUT` | API timeout in seconds | `30` | No |
+| `VERIFICATION__SYNC_URL` | War sync URL; empty derives it from `API_URL` (`/verify` → `/sync`) | (empty) | No |
+| `COGS__<NAME>` | Load the cog: `VERIFICATION`, `AUTONAME`, `PURGE`, `STOCKPILE`, `ROLES`, `DERIVED_ROLES`, `WARS`, `ACTIVITY` | `true` | No |
+| `HEALTH__INTERVAL_MINUTES` | Self-check interval with drift repair; `0` disables, minimum `5` | `0` | No |
+| `HEALTH__GATEWAY_TIMEOUT_MINUTES` | Gateway downtime before the process exits; `0` disables | `10` | No |
 | `LOGGING__LOG_LEVEL` | Log level | `INFO` | No |
 | `LOGGING__LOG_FILE` | Log file path | `null` | No |
+| `LOGGING__ROTATE_LOGS` | Rotate the log file at midnight | `false` | No |
+| `LOGGING__LOG_RETENTION_DAYS` | Days of rotated logs to keep; `0` keeps all | `30` | No |
+| `LOGGING__LOGGERS` | Per-logger levels (JSON object) | `{}` | No |
+| `PURGE__TEST_MODE_ALLOWED` | Allow the purge test mode; `false` disables it for every guild (JSON: `~/.config/discord-bot/purge.json`) | `false` | No |
+| `POSTGRES_PASSWORD` | PostgreSQL password for docker-compose (`.env`) | (none) | With docker-compose |
+| `WEB_PORT` | Host port published by docker-compose (`.env`) | `8000` | No |
 
 <!-- END AUTO-GENERATED -->
 
 ### Configuration File
 
-Alternatively, use JSON configuration at `~/.config/discord-bot/config.json`:
+Alternatively, use JSON configuration at `~/.config/discord-bot/config.json`. See [docs/config/config.example.json](docs/config/config.example.json) for every block (`bot`, `logging`, `database`, `web`, `verification`, `cogs`, `health`). A minimal file:
 
 ```json
 {
   "bot": {
-    "token": "YOUR_BOT_TOKEN",
-    "command_prefix": "!",
-    "owner_id": null,
-    "description": "Your bot description",
-    "event_loop_warning_threshold": 0.5
+    "token": "YOUR_BOT_TOKEN"
   },
   "database": {
-    "url": "sqlite+aiosqlite:///data/bot.db",
-    "echo": false,
-    "pool_recycle": 3600
+    "url": "postgresql+asyncpg://discord:PASSWORD@db/discord"
   },
-  "web": {
-    "enabled": false,
-    "host": "0.0.0.0",
-    "port": 8000,
-    "secret_key": "change-me-to-random-secret",
-    "client_id": "",
-    "client_secret": ""
-  },
-  "logging": {
-    "log_level": "INFO",
-    "log_file": null
+  "cogs": {
+    "activity": false
   }
 }
 ```
 
+Unknown keys are rejected at startup. Purge deployment settings live in a separate `~/.config/discord-bot/purge.json`.
+
 **Priority order:**
 1. Environment variables (highest)
-2. JSON configuration file
-3. Defaults (lowest)
+2. `.env` file in the working directory
+3. JSON configuration file
+4. Defaults (lowest)
 
 ### Discord OAuth2 Setup
 
@@ -392,10 +409,10 @@ echo $WEB__REDIRECT_URI
 
 ```bash
 curl http://localhost:8000/health
-# Should respond with {"status": "ok"}
+# Should respond with {"status": "ok"} (full vitals from loopback)
 
 curl http://localhost:8000/
-# Should redirect to /auth/login
+# Logged out: login page; logged in: redirect to /dashboard
 ```
 
 ### Database Connection Timeouts
@@ -539,19 +556,14 @@ docker-compose up -d bot
 
 ### Migrate SQLite to PostgreSQL
 
-Use the provided migration script:
+There is no data migration script in the repository. Create the schema first, then copy the data with an external tool (e.g. `pgloader`):
 
 ```bash
 # 1. Set up PostgreSQL database
 export DATABASE__URL="postgresql+asyncpg://user:pass@localhost/discord"
 alembic upgrade head
 
-# 2. Run migration script
-python scripts/migrate_postgres_to_sqlite.py \
-    --source sqlite+aiosqlite:///data/bot.db \
-    --target "postgresql+asyncpg://user:pass@localhost/discord"
-
-# 3. Verify data
+# 2. Copy the data with an external tool, then verify
 docker-compose exec db psql -U discord -d discord -c "SELECT count(*) FROM verification_requests;"
 ```
 
@@ -691,7 +703,15 @@ Utility scripts in `/scripts` directory:
 | `update_dependencies.py` | Safely update dependency versions | `python scripts/update_dependencies.py [--dry-run] [--security-only]` |
 | `validate_cog_structure.py` | Validate cog directory structure | `python scripts/validate_cog_structure.py` |
 
+Deployment scripts in the repository root:
+
+| Script | Purpose | Usage |
+|--------|---------|-------|
+| `run_bot.sh` | Run the bot locally (checks config, creates the data directory) | `./run_bot.sh [args]` |
+| `docker-build.sh` | Build the Docker image with git commit info embedded | `./docker-build.sh [--no-cache]` |
+| `deploy-changes.sh` | Copy changed files to a remote server | `./deploy-changes.sh [server:path] [git-ref]` |
+
 ---
 
-**Last Updated:** 2026-05-17
+**Last Updated:** 2026-10-09
 **Version:** 1.0.2
