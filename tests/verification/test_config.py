@@ -1,6 +1,7 @@
 """Tests for discord_bot/verification/config.py."""
 
 from discord_bot.common.enums.faction import Faction
+from discord_bot.common.enums.game import Game
 from discord_bot.verification.config import (
     COG_NAME,
     VERIFICATION_CONFIG_SCHEMA,
@@ -37,14 +38,16 @@ class TestVerificationConfigSchema:
         assert len(VERIFICATION_CONFIG_SCHEMA.options) > 0
 
     def test_faction_choices_come_from_the_enum(self) -> None:
-        """The required faction offers every Faction, storing the API spelling."""
+        """The required faction offers the Foxhole factions, storing the API spelling."""
         option = next(
             opt
             for opt in VERIFICATION_CONFIG_SCHEMA.options
             if opt.key == ConfigKey.VERIFICATION_FACTION
         )
 
-        assert option.choices == [(faction.value, faction.api_value) for faction in Faction]
+        assert option.choices == [
+            (faction.value, faction.api_value) for faction in Faction.for_game(Game.FOXHOLE)
+        ]
         assert ("Warden", "warden") in option.choices
 
     def test_schema_has_verification_enabled_option(self) -> None:

@@ -2,6 +2,7 @@
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.enums.faction import Faction
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.verification.enums import AutoProcessMode, ConfigKey, NameMatchMode
 
@@ -11,7 +12,8 @@ OPTIONS: list[ConfigOption] = [
         name="Required faction",
         description="Faction that users must have to pass verification",
         option_type=ConfigOptionType.TEXT_CHOICE,
-        choices=[(faction.value, faction.api_value) for faction in Faction],
+        # Until the dashboard filters by the guild's game, only Foxhole factions
+        choices=[(faction.value, faction.api_value) for faction in Faction.for_game(Game.FOXHOLE)],
         default="",
         group="Verification API",
     ),

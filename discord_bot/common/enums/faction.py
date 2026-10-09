@@ -1,32 +1,51 @@
 """Factions a war can be fought by.
 
-Foxhole has two factions; the values are the display names so they can go
-straight into messages and slash command choices. The external OCR API and
-the stored verification config use the lowercase spelling from ``api_value``.
-A per-guild game setting (Foxhole, Anvil…) will later decide which factions
-a guild gets offered.
+Each game has its own factions (``Faction.for_game``): Foxhole has Wardens and
+Colonials, Anvil has Remnants, Ancients and Pagans. The values are the display
+names so they can go straight into messages and slash command choices. The
+external OCR API and the stored verification config use the lowercase spelling
+from ``api_value``.
 """
 
 from enum import StrEnum
+
+from discord_bot.common.enums.game import Game
 
 # Spellings older guild configs stored before the enum existed.
 LEGACY_API_VALUES: dict[str, str] = {"wardens": "warden"}
 
 
 class Faction(StrEnum):
-    """Playable factions."""
+    """Playable factions of every supported game."""
 
+    # Foxhole
     WARDEN = "Warden"
     COLONIAL = "Colonial"
+    # Anvil
+    REMNANTS = "Remnants"
+    ANCIENTS = "Ancients"
+    PAGANS = "Pagans"
 
     @property
     def api_value(self) -> str:
         """Spelling used by the OCR API and the stored verification config.
 
         Returns:
-            str: Lowercase singular name, e.g. ``"warden"``.
+            str: Lowercase name, e.g. ``"warden"``.
         """
         return self.value.lower()
+
+    @classmethod
+    def for_game(cls, game: Game) -> tuple[Faction, ...]:
+        """Factions a guild playing ``game`` gets offered.
+
+        Args:
+            game (Game): Game the guild plays.
+
+        Returns:
+            tuple[Faction, ...]: The game's factions in display order, empty without a game.
+        """
+        return GAME_FACTIONS[game]
 
     @classmethod
     def from_api_value(cls, text: str | None) -> Faction | None:
@@ -46,3 +65,10 @@ class Faction(StrEnum):
             if faction.api_value == normalized:
                 return faction
         return None
+
+
+GAME_FACTIONS: dict[Game, tuple[Faction, ...]] = {
+    Game.NONE: (),
+    Game.FOXHOLE: (Faction.WARDEN, Faction.COLONIAL),
+    Game.ANVIL: (Faction.REMNANTS, Faction.ANCIENTS, Faction.PAGANS),
+}

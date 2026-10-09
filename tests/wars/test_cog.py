@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from discord_bot.common.enums.event_type import EventType
 from discord_bot.common.enums.faction import Faction
+from discord_bot.common.enums.game import Game
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
@@ -237,7 +238,7 @@ class TestRegisterGuildCommands:
     async def test_end_offers_the_factions_as_choices(
         self, wars_cog: WarsCog, mock_guild: MagicMock, test_database: DatabaseService
     ) -> None:
-        """The winner argument is a required choice between the known factions."""
+        """The winner argument is a required choice between the Foxhole factions."""
         await set_config(test_database)
         await wars_cog._register_guild_commands(mock_guild)
         group = wars_cog.bot.tree.add_command.call_args[0][0]
@@ -246,7 +247,9 @@ class TestRegisterGuildCommands:
 
         assert winner.name == "winner"
         assert winner.required is True
-        assert [choice.value for choice in winner.choices] == [f.value for f in Faction]
+        assert [choice.value for choice in winner.choices] == [
+            f.value for f in Faction.for_game(Game.FOXHOLE)
+        ]
         assert [p.name for p in commands["start"].parameters] == ["number", "date"]
         assert commands["start"].parameters[0].required is True
         assert commands["start"].parameters[1].required is False

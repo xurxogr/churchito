@@ -15,6 +15,7 @@ from discord import app_commands
 from discord_bot.bot import DiscordBot
 from discord_bot.common.cogs import GuildCommandCog
 from discord_bot.common.enums.faction import Faction
+from discord_bot.common.enums.game import Game
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.utils import KeyedLocks, choose_command_name
 from discord_bot.wars.config import (
@@ -29,9 +30,10 @@ from discord_bot.wars.models import FACTION_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
 
-# Until guilds declare their game, every guild gets the Foxhole factions
+# Until the commands read the guild's game, every guild gets the Foxhole factions
 FACTION_CHOICES = [
-    app_commands.Choice(name=faction.value, value=faction.value) for faction in Faction
+    app_commands.Choice(name=faction.value, value=faction.value)
+    for faction in Faction.for_game(Game.FOXHOLE)
 ]
 DATE_ARGUMENT_MAX_LENGTH = 16  # "YYYY-MM-DD HH:MM"
 
