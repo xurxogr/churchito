@@ -11,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
@@ -124,6 +125,7 @@ class TestGuildConfig:
         ):
             mock_config_service = MagicMock()
             mock_config_service.get_enabled_cogs = AsyncMock(return_value={})
+            mock_config_service.get_game = AsyncMock(return_value=Game.FOXHOLE)
             mock_config_service_class.return_value = mock_config_service
 
             await guild_config(mock_config_request, 111222333, test_user, test_session)
@@ -515,6 +517,33 @@ class TestUpdateOption:
                 test_session,
                 value="value",
             )
+
+    async def test_update_unknown_option_of_existing_cog(
+        self,
+        mock_config_request: MagicMock,
+        mock_schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+    ) -> None:
+        """A key the cog doesn't define is reported as a missing option."""
+        with (
+            patch(
+                "discord_bot.web.routers.config.get_config_schema_service",
+                return_value=mock_schema_service,
+            ),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await update_option(
+                mock_config_request,
+                111222333,
+                "test_cog",
+                "nonexistent",
+                test_user,
+                test_session,
+                value="value",
+            )
+
+        assert exc_info.value.detail == "Option not found"
 
 
 class TestUpdateLockedOption:
@@ -1881,6 +1910,7 @@ class TestUpdateOptionsBatch:
     async def test_option_not_found_adds_error(
         self,
         mock_config_request: MagicMock,
+        mock_schema_service: ConfigSchemaService,
         test_user: dict[str, Any],
         test_session: AsyncSession,
     ) -> None:
@@ -1891,12 +1921,10 @@ class TestUpdateOptionsBatch:
             return_value={"options": {"nonexistent_option": "value"}}
         )
 
-        empty_service = ConfigSchemaService()
-
         with (
             patch(
                 "discord_bot.web.routers.config.get_config_schema_service",
-                return_value=empty_service,
+                return_value=mock_schema_service,
             ),
             patch("discord_bot.web.routers.config.ConfigService") as mock_config_service_class,
             patch(

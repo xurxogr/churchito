@@ -15,22 +15,9 @@
     </div>
 
     <div class="config-tabs">
-        <nav class="cog-tabs">
+        <nav class="cog-tabs" id="cog-tabs">
             {% for cog in cogs %}
-            <button
-                id="cog-tab-{{ cog.name }}"
-                class="cog-tab"
-                data-cog-url="{{ root_path }}/guild/{{ guild_id }}/cog/{{ cog.name }}"
-                onclick="return handleCogTabClick(this, event)"
-            >
-                <span class="cog-icon">{{ cog.icon }}</span>
-                <span class="cog-name">{{ cog.display_name }}</span>
-                {% if cog.toggleable %}
-                <span id="cog-status-{{ cog.name }}" class="cog-status {% if cog.enabled %}status-enabled{% else %}status-disabled{% endif %}">
-                    {% if cog.enabled %}✓{% else %}✗{% endif %}
-                </span>
-                {% endif %}
-            </button>
+            {% with active=False, oob=False %}{% include "partials/cog_tab.html" %}{% endwith %}
             {% endfor %}
         </nav>
 

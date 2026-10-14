@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.embed_builder import COLOR_TAGS, GLOBAL_PLACEHOLDERS
@@ -24,7 +25,6 @@ from discord_bot.web.dependencies import (
 from discord_bot.web.game_cogs import (
     apply_game_change,
     cog_toggle_locks,
-    game_block_message,
     game_for_schema,
     is_blocked_by_game,
 )
@@ -39,6 +39,7 @@ from discord_bot.web.views.cog_settings import (
     list_sendable_channels,
     list_voice_channels,
 )
+from discord_bot.web.views.cog_tabs import build_cog_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -176,49 +177,16 @@ async def guild_config(
 
     # Get language from browser
     lang = get_browser_language(request)
-    i18n = get_i18n_service()
 
     schema_service = get_config_schema_service()
     config_service = ConfigService(session)
 
-    schemas = schema_service.get_all_schemas()
-    enabled_cogs = await config_service.get_enabled_cogs(guild_id)
-
-    cogs_data = []
-    # Sort cogs: "bot" first, then alphabetically by display_name
-
-    def cog_sort_key(item: tuple[str, Any]) -> tuple[int, str]:
-        cog_name, schema = item
-        # "bot" gets priority 0, everything else gets 1
-        priority = 0 if cog_name == "bot" else 1
-        # Get translated display name for sorting
-        translated_name = i18n.translate(f"cogs.{cog_name}.display_name", lang)
-        if translated_name == f"cogs.{cog_name}.display_name":
-            translated_name = schema.display_name
-        return (priority, translated_name)
-
-    for cog_name, schema in sorted(schemas.items(), key=cog_sort_key):
-        is_enabled = enabled_cogs.get(cog_name, False)
-        # Get translated display name and description
-        translated_display_name = i18n.translate(f"cogs.{cog_name}.display_name", lang)
-        translated_description = i18n.translate(f"cogs.{cog_name}.description", lang)
-        # Fallback to original if translation is the key itself
-        if translated_display_name == f"cogs.{cog_name}.display_name":
-            translated_display_name = schema.display_name
-        if translated_description == f"cogs.{cog_name}.description":
-            translated_description = schema.description
-
-        cogs_data.append(
-            {
-                "name": cog_name,
-                "display_name": translated_display_name,
-                "description": translated_description,
-                "icon": schema.icon or "⚙️",
-                "enabled": is_enabled,
-                "toggleable": schema.toggleable,
-                "options_count": len(schema.options),
-            }
-        )
+    cogs_data = build_cog_tabs(
+        schemas=schema_service.get_all_schemas(),
+        enabled_cogs=await config_service.get_enabled_cogs(guild_id),
+        game=await config_service.get_game(guild_id),
+        lang=lang,
+    )
 
     guild_info = _get_guild_info(request.app.state.bot, guild_id)
     templates = get_templates(request)
@@ -322,7 +290,7 @@ async def _render_cog_settings(
     user: dict[str, Any] | None = None,
     error: str | None = None,
     lang: str | None = None,
-    game_disabled_cogs: list[str] | None = None,
+    refresh_tabs: bool = False,
 ) -> HTMLResponse:
     """Render the cog configuration partial.
 
@@ -334,14 +302,15 @@ async def _render_cog_settings(
         user (dict[str, Any] | None): Authenticated user (for placeholder preview)
         error (str | None): Optional error message
         lang (str | None): Language code
-        game_disabled_cogs (list[str] | None): Cogs a game change just switched off,
-            so their sidebar tabs are refreshed
+        refresh_tabs (bool): Re-render the sidebar tabs, after a game change shows
+            or hides cogs
 
     Returns:
         HTMLResponse: Partial HTML with cog configuration
 
     Raises:
-        HTTPException: 404 when the cog has no configuration schema
+        HTTPException: 404 when the cog has no configuration schema or the guild's
+            game doesn't support it
     """
     if lang is None:
         lang = get_browser_language(request)
@@ -354,8 +323,18 @@ async def _render_cog_settings(
     config_values = await config_service.get_all_config(guild_id, cog_name)
     is_enabled = await config_service.is_cog_enabled(guild_id, cog_name)
     game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
-    game_blocked = game is not None and not schema.supports_game(game)
-    block_message = game_block_message(schema=schema, lang=lang) if game_blocked else None
+    if game is not None and not schema.supports_game(game):
+        raise HTTPException(status_code=404, detail="Cog not found")
+    cog_tabs = (
+        build_cog_tabs(
+            schemas=get_config_schema_service().get_all_schemas(),
+            enabled_cogs=await config_service.get_enabled_cogs(guild_id),
+            game=await config_service.get_game(guild_id),
+            lang=lang,
+        )
+        if refresh_tabs
+        else None
+    )
 
     guild_context = _guild_context(bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name)
     discord_guild = guild_context.guild
@@ -400,8 +379,7 @@ async def _render_cog_settings(
             },
             "options": options_data,
             "enabled": is_enabled,
-            "game_block_message": block_message,
-            "game_disabled_cogs": game_disabled_cogs or [],
+            "cog_tabs": cog_tabs,
             "channels": guild_context.channels,
             "voice_channels": guild_context.voice_channels,
             "categories": guild_context.categories,
@@ -414,6 +392,33 @@ async def _render_cog_settings(
             "preview_data": preview_data,
         },
     )
+
+
+async def _visible_schema(
+    *, config_service: ConfigService, guild_id: int, cog_name: str
+) -> CogConfigSchema:
+    """Schema of a cog the guild can configure.
+
+    Cogs restricted to games the guild doesn't play are hidden from the
+    dashboard, so they are reported as missing rather than refused.
+
+    Args:
+        config_service (ConfigService): Config service bound to the request session
+        guild_id (int): Guild ID
+        cog_name (str): Cog name
+
+    Returns:
+        CogConfigSchema: Schema of the cog
+
+    Raises:
+        HTTPException: 404 when the cog doesn't exist or the guild's game doesn't support it
+    """
+    schema = get_config_schema_service().get_schema(cog_name)
+    if not schema or await is_blocked_by_game(
+        config_service=config_service, guild_id=guild_id, schema=schema
+    ):
+        raise HTTPException(status_code=404, detail="Cog not found")
+    return schema
 
 
 @router.get("/{guild_id}/cog/{cog_name}", response_class=HTMLResponse)
@@ -465,28 +470,12 @@ async def toggle_cog(
     Returns:
         HTMLResponse: Updated partial
     """
-    # Validate cog exists before any DB operation
-    schema = get_config_schema_service().get_schema(cog_name)
-    if not schema:
-        raise HTTPException(status_code=404, detail="Cog not found")
-
     config_service = ConfigService(session)
+    # Validate the cog is available before any DB operation
+    await _visible_schema(config_service=config_service, guild_id=guild_id, cog_name=cog_name)
     async with cog_toggle_locks.acquire((guild_id, cog_name)):
         current = await config_service.is_cog_enabled(guild_id, cog_name)
         new_state = not current
-        if new_state and await is_blocked_by_game(
-            config_service=config_service, guild_id=guild_id, schema=schema
-        ):
-            lang = get_browser_language(request)
-            return await _render_cog_settings(
-                request=request,
-                guild_id=guild_id,
-                cog_name=cog_name,
-                session=session,
-                user=user,
-                error=game_block_message(schema=schema, lang=lang),
-                lang=lang,
-            )
         await config_service.set_cog_enabled(guild_id, cog_name, new_state)
 
         # Commit so the cog sees the change in its own session
@@ -531,12 +520,13 @@ async def update_option(
     Returns:
         HTMLResponse: Updated partial
     """
-    schema_service = get_config_schema_service()
     config_service = ConfigService(session)
 
-    schema = schema_service.get_schema(cog_name)
-    option = schema.get_option(key) if schema else None
-    if not schema or not option:
+    schema = await _visible_schema(
+        config_service=config_service, guild_id=guild_id, cog_name=cog_name
+    )
+    option = schema.get_option(key)
+    if not option:
         raise HTTPException(status_code=404, detail="Option not found")
     game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
     option = option if game is None else option.for_game(game)
@@ -608,7 +598,7 @@ async def update_option(
         session=session,
         user=user,
         error="; ".join(errors) if errors else None,
-        game_disabled_cogs=game_change.disabled_cogs,
+        refresh_tabs=game_change.game_changed,
     )
 
 
@@ -634,7 +624,6 @@ async def update_options_batch(
     Returns:
         HTMLResponse: Updated partial
     """
-    schema_service = get_config_schema_service()
     config_service = ConfigService(session)
 
     # Validate Content-Type to prevent CSRF attacks
@@ -653,6 +642,9 @@ async def update_options_batch(
     options_to_save = body.get("options", {}) if isinstance(body, dict) else None
     if not isinstance(options_to_save, dict):
         raise HTTPException(status_code=400, detail="'options' must be an object")
+    schema = await _visible_schema(
+        config_service=config_service, guild_id=guild_id, cog_name=cog_name
+    )
 
     if not options_to_save:
         return await _render_cog_settings(
@@ -669,14 +661,9 @@ async def update_options_batch(
     locked_options = get_locked_options(bot=request.app.state.bot, cog_name=cog_name)
 
     # Convert and check every option first, then save them in one go
-    schema = schema_service.get_schema(cog_name)
-    game = (
-        await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
-        if schema
-        else None
-    )
+    game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
     for key, value in options_to_save.items():
-        option = schema.get_option(key) if schema else None
+        option = schema.get_option(key)
         if not option:
             errors.append(f"Option '{key}' not found")
             continue
@@ -736,5 +723,5 @@ async def update_options_batch(
         session=session,
         user=user,
         error=error_message,
-        game_disabled_cogs=game_change.disabled_cogs,
+        refresh_tabs=game_change.game_changed,
     )

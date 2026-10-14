@@ -26,8 +26,7 @@
       "no_permission": "Sin permisos",
       "select_category": "Selecciona una categoría arriba para ver y editar su configuración.",
       "no_servers": "No tienes ningún servidor donde puedas gestionar el bot.",
-      "need_permission": "Necesitas el permiso \"Gestionar Servidor\" o ser el propietario del servidor.",
-      "cog_requires_game": "Este módulo solo funciona con: {games}. Elige el juego en los ajustes del Bot para activarlo."
+      "need_permission": "Necesitas el permiso \"Gestionar Servidor\" o ser el propietario del servidor."
     },
     "dashboard": {
       "your_servers": "Tus Servidores",

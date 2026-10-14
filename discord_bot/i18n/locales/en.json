@@ -26,8 +26,7 @@
       "no_permission": "No permissions",
       "select_category": "Select a category above to view and edit its configuration.",
       "no_servers": "You don't have any servers where you can manage the bot.",
-      "need_permission": "You need the \"Manage Server\" permission or be the server owner.",
-      "cog_requires_game": "This module only works with: {games}. Choose the game in the Bot settings to enable it."
+      "need_permission": "You need the \"Manage Server\" permission or be the server owner."
     },
     "dashboard": {
       "your_servers": "Your Servers",

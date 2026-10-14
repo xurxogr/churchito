@@ -10,7 +10,7 @@ from discord_bot.common.enums.game import BOT_COG_NAME, GAME_KEY, Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
-from discord_bot.web.game_cogs import apply_game_change, game_block_message, is_blocked_by_game
+from discord_bot.web.game_cogs import apply_game_change, is_blocked_by_game
 
 GUILD_ID = 111222333
 
@@ -166,22 +166,6 @@ class TestIsBlockedByGame:
         assert blocked is expected
 
 
-class TestGameBlockMessage:
-    """The message names the games the cog works with."""
-
-    @pytest.mark.parametrize("lang", ["en", "es"])
-    def test_lists_supported_games_in_order(self, lang: str) -> None:
-        """Games follow the enum order, whatever the set order."""
-        message = game_block_message(schema=GAME_SCHEMA, lang=lang)
-
-        assert "Foxhole / Anvil" in message
-        assert "{games}" not in message
-
-    def test_single_game(self) -> None:
-        """A one-game cog names just that game."""
-        assert "Foxhole." in game_block_message(schema=FOXHOLE_SCHEMA, lang="en")
-
-
 class TestApplyGameChange:
     """Saving the game switches off every enabled cog that doesn't support it."""
 
@@ -214,6 +198,7 @@ class TestApplyGameChange:
 
         assert result.disabled_cogs == []
         assert result.errors == []
+        assert result.game_changed is (cog_name == BOT_COG_NAME and GAME_KEY in keys)
         service.set_cog_enabled.assert_not_called()
 
     async def test_anvil_disables_foxhole_only_cogs(

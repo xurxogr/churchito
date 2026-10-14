@@ -40,8 +40,9 @@ form str ─► config_forms.convert_form_value (int/JSON/table/embed; ID cols �
          ─► cog_notifications.notify_cog_config_changed (error ⇒ "Saved, but…")
 ```
 Game: options shown/validated via `schema.options_for_game` (`game_cogs.game_for_schema`); saving the bot
-`game` runs `apply_game_change` (switch off unsupported cogs, notify game-dependent cogs); toggling on a cog
-the game doesn't support is refused (`is_blocked_by_game`).
+`game` runs `apply_game_change` (switch off unsupported cogs, notify game-dependent cogs) and the partial
+OOB-swaps the whole sidebar (`views/cog_tabs.build_cog_tabs`, `partials/cog_tab.html`). Cogs the game
+doesn't support are hidden: left out of the tabs, and every cog route answers 404 (`_visible_schema`).
 Panels: `panel_forms.py` parses snowflakes, role mappings, required roles.
 
 ## View Builders (web/views/cog_settings.py)

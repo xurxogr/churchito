@@ -29,7 +29,6 @@
                     <input
                         type="checkbox"
                         {% if enabled %}checked{% endif %}
-                        {% if game_block_message and not enabled %}disabled{% endif %}
                         onchange="handleCogToggle(this)"
                     >
                     <span class="toggle-slider"></span>
@@ -37,9 +36,6 @@
                 </label>
             </form>
         </div>
-        {% if game_block_message %}
-        <p class="cog-game-hint">{{ game_block_message }}</p>
-        {% endif %}
         {% endif %}
     </div>
 
@@ -1035,27 +1031,17 @@
     </div>
 </div>
 
+{% if cog_tabs is not none %}
+<!-- OOB swap of the whole sidebar: a game change shows or hides cogs -->
+<nav class="cog-tabs" id="cog-tabs" hx-swap-oob="true">
+    {% for cog in cog_tabs %}
+    {% with active=(cog.name == cog_name), oob=False %}{% include "partials/cog_tab.html" %}{% endwith %}
+    {% endfor %}
+</nav>
+{% elif schema.toggleable %}
 <!-- OOB swap to update sidebar tab status -->
-{% if schema.toggleable %}
-<button
-    id="cog-tab-{{ cog_name }}"
-    class="cog-tab active"
-    data-cog-url="{{ root_path }}/guild/{{ guild_id }}/cog/{{ cog_name }}"
-    onclick="return handleCogTabClick(this, event)"
-    hx-swap-oob="true"
->
-    <span class="cog-icon">{{ schema.icon }}</span>
-    <span class="cog-name">{{ schema.display_name }}</span>
-    <span id="cog-status-{{ cog_name }}" class="cog-status {% if enabled %}status-enabled{% else %}status-disabled{% endif %}">
-        {% if enabled %}✓{% else %}✗{% endif %}
-    </span>
-</button>
+{% with cog={"name": cog_name, "icon": schema.icon, "display_name": schema.display_name, "toggleable": True, "enabled": enabled}, active=True, oob=True %}{% include "partials/cog_tab.html" %}{% endwith %}
 {% endif %}
-
-<!-- OOB swap of the tabs a game change just switched off -->
-{% for disabled_cog in game_disabled_cogs %}
-<span id="cog-status-{{ disabled_cog }}" class="cog-status status-disabled" hx-swap-oob="true">✗</span>
-{% endfor %}
 
 <script>
 // Track changed options - use window to ensure single global instance

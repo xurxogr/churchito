@@ -13,7 +13,6 @@ from discord_bot.common.services.config_schema_service import (
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.guild_game import cogs_unsupported_by
 from discord_bot.common.utils.keyed_locks import KeyedLocks
-from discord_bot.i18n import get_i18n_service
 from discord_bot.web.cog_notifications import notify_cog_config_changed, notify_cog_toggled
 
 # Serialize toggles per (guild, cog): a double click would otherwise read the
@@ -26,6 +25,7 @@ class GameChangeResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    game_changed: bool = Field(default=False, description="Whether the game was saved")
     disabled_cogs: list[str] = Field(default_factory=list, description="Cogs switched off")
     errors: list[str] = Field(default_factory=list, description="Cogs that failed to stop")
 
@@ -63,20 +63,6 @@ async def is_blocked_by_game(
     """
     game = await game_for_schema(config_service=config_service, guild_id=guild_id, schema=schema)
     return game is not None and not schema.supports_game(game)
-
-
-def game_block_message(*, schema: CogConfigSchema, lang: str) -> str:
-    """Explain which games a blocked cog needs.
-
-    Args:
-        schema (CogConfigSchema): Schema of the blocked cog
-        lang (str): Language code
-
-    Returns:
-        str: Translated message naming the supported games in enum order
-    """
-    games = " / ".join(game.display_name for game in Game if game in schema.games)
-    return get_i18n_service().translate("ui.messages.cog_requires_game", lang, games=games)
 
 
 async def apply_game_change(
@@ -136,7 +122,7 @@ async def apply_game_change(
             game=game,
         )
     )
-    return GameChangeResult(disabled_cogs=disabled, errors=errors)
+    return GameChangeResult(game_changed=True, disabled_cogs=disabled, errors=errors)
 
 
 async def _reload_game_cogs(

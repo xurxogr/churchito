@@ -1,10 +1,10 @@
-"""Config routes keep cogs off while the guild plays a game they don't support."""
+"""Config routes hide the cogs the guild's game doesn't support."""
 
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,9 +14,11 @@ from discord_bot.common.enums.game import BOT_COG_NAME, GAME_KEY, Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 from discord_bot.common.services.config_schema_service import ConfigSchemaService
-from discord_bot.web.game_cogs import GameChangeResult, game_block_message
+from discord_bot.web.game_cogs import GameChangeResult
 from discord_bot.web.routers.config import (
     _render_cog_settings,
+    cog_settings,
+    guild_config,
     toggle_cog,
     update_option,
     update_options_batch,
@@ -112,52 +114,81 @@ def _config_service(*, game: Game, enabled: bool) -> MagicMock:
     return service
 
 
-class TestToggleGameCog:
-    """Turning a cog on needs a game it supports."""
+class TestHiddenGameCog:
+    """A cog the guild's game doesn't support is hidden: every route answers 404."""
 
-    @pytest.mark.parametrize("game", [Game.NONE, Game.ANVIL])
-    async def test_enabling_with_unsupported_game_is_refused(
+    @pytest.mark.parametrize(("game", "enabled"), [(Game.NONE, False), (Game.ANVIL, True)])
+    async def test_toggle_is_not_found(
         self,
         request_mock: MagicMock,
         schema_service: ConfigSchemaService,
         test_user: dict[str, Any],
         test_session: AsyncSession,
         game: Game,
+        enabled: bool,
     ) -> None:
-        """The state is not flipped, the cog is not told and the user sees why."""
-        service = _config_service(game=game, enabled=False)
+        """The state is not flipped and the cog is not told."""
+        service = _config_service(game=game, enabled=enabled)
 
         with (
             patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
             patch(f"{ROUTER}.ConfigService", return_value=service),
             patch(f"{ROUTER}.notify_cog_toggled", new_callable=AsyncMock) as notify,
-            patch(f"{ROUTER}._render_cog_settings", new_callable=AsyncMock) as render,
+            pytest.raises(HTTPException) as exc_info,
         ):
             await toggle_cog(request_mock, GUILD_ID, GAME_COG, test_user, test_session)
 
+        assert exc_info.value.status_code == 404
         service.set_cog_enabled.assert_not_called()
         notify.assert_not_called()
-        assert render.call_args.kwargs["error"] == game_block_message(schema=GAME_SCHEMA, lang="en")
 
-    async def test_disabling_without_game_is_allowed(
+    async def test_settings_are_not_found(
         self,
         request_mock: MagicMock,
         schema_service: ConfigSchemaService,
         test_user: dict[str, Any],
         test_session: AsyncSession,
     ) -> None:
-        """A game cog left on can always be switched off."""
-        service = _config_service(game=Game.NONE, enabled=True)
+        """The settings partial is not rendered."""
+        service = _config_service(game=Game.ANVIL, enabled=False)
 
         with (
             patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
             patch(f"{ROUTER}.ConfigService", return_value=service),
-            patch(f"{ROUTER}.notify_cog_toggled", new_callable=AsyncMock, return_value=None),
-            patch(f"{ROUTER}._render_cog_settings", new_callable=AsyncMock),
+            pytest.raises(HTTPException) as exc_info,
         ):
-            await toggle_cog(request_mock, GUILD_ID, GAME_COG, test_user, test_session)
+            await cog_settings(request_mock, GUILD_ID, GAME_COG, test_user, test_session)
 
-        service.set_cog_enabled.assert_awaited_once_with(GUILD_ID, GAME_COG, False)
+        assert exc_info.value.status_code == 404
+        request_mock.app.state.templates.TemplateResponse.assert_not_called()
+
+    async def test_saves_are_not_found(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+    ) -> None:
+        """Neither the single nor the batch save stores anything."""
+        service = _config_service(game=Game.ANVIL, enabled=False)
+        request_mock.json = AsyncMock(return_value={"options": {"anything": "x"}})
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+        ):
+            with pytest.raises(HTTPException) as single:
+                await update_option(
+                    request_mock, GUILD_ID, GAME_COG, "anything", test_user, test_session, "x"
+                )
+            with pytest.raises(HTTPException) as batch:
+                await update_options_batch(
+                    request_mock, GUILD_ID, GAME_COG, test_user, test_session
+                )
+
+        assert single.value.status_code == batch.value.status_code == 404
+        service.set_value.assert_not_called()
+        service.set_values.assert_not_called()
 
     async def test_enabling_with_game_is_allowed(
         self,
@@ -166,7 +197,7 @@ class TestToggleGameCog:
         test_user: dict[str, Any],
         test_session: AsyncSession,
     ) -> None:
-        """With a game set the toggle works as usual."""
+        """With a supported game the toggle works as usual."""
         service = _config_service(game=Game.FOXHOLE, enabled=False)
 
         with (
@@ -180,10 +211,44 @@ class TestToggleGameCog:
         service.set_cog_enabled.assert_awaited_once_with(GUILD_ID, GAME_COG, True)
 
 
-class TestSaveGame:
-    """Saving the game hands off to apply_game_change and shows its outcome."""
+class TestGuildConfigTabs:
+    """The sidebar lists only the cogs the guild's game supports."""
 
-    RESULT = GameChangeResult(disabled_cogs=[GAME_COG], errors=["boom"])
+    @pytest.mark.parametrize(
+        ("game", "visible"),
+        [
+            (Game.NONE, [BOT_COG_NAME, OPTIONS_COG]),
+            (Game.FOXHOLE, [BOT_COG_NAME, GAME_COG, OPTIONS_COG]),
+        ],
+    )
+    async def test_unsupported_cogs_are_left_out(
+        self,
+        request_mock: MagicMock,
+        schema_service: ConfigSchemaService,
+        test_user: dict[str, Any],
+        test_session: AsyncSession,
+        game: Game,
+        visible: list[str],
+    ) -> None:
+        """The bot comes first; cogs restricted to other games don't appear."""
+        service = _config_service(game=game, enabled=False)
+        service.get_enabled_cogs = AsyncMock(return_value={GAME_COG: True})
+
+        with (
+            patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
+            patch(f"{ROUTER}.ConfigService", return_value=service),
+            patch(f"{ROUTER}._get_guild_info", return_value={"id": GUILD_ID}),
+        ):
+            await guild_config(request_mock, GUILD_ID, test_user, test_session)
+
+        context = request_mock.app.state.templates.TemplateResponse.call_args.kwargs["context"]
+        assert [cog["name"] for cog in context["cogs"]] == visible
+
+
+class TestSaveGame:
+    """Saving the game hands off to apply_game_change and refreshes the sidebar."""
+
+    RESULT = GameChangeResult(game_changed=True, disabled_cogs=[GAME_COG], errors=["boom"])
 
     async def test_single_option_save(
         self,
@@ -192,7 +257,7 @@ class TestSaveGame:
         test_user: dict[str, Any],
         test_session: AsyncSession,
     ) -> None:
-        """The disabled cogs reach the render so the sidebar can refresh."""
+        """A game change asks the render to refresh the tabs."""
         service = _config_service(game=Game.NONE, enabled=True)
 
         with (
@@ -216,7 +281,7 @@ class TestSaveGame:
 
         assert apply.call_args.kwargs["cog_name"] == BOT_COG_NAME
         assert apply.call_args.kwargs["keys"] == [GAME_KEY]
-        assert render.call_args.kwargs["game_disabled_cogs"] == [GAME_COG]
+        assert render.call_args.kwargs["refresh_tabs"] is True
         assert render.call_args.kwargs["error"] == "boom"
 
     async def test_batch_save(
@@ -244,26 +309,33 @@ class TestSaveGame:
             )
 
         assert apply.call_args.kwargs["keys"] == [GAME_KEY]
-        assert render.call_args.kwargs["game_disabled_cogs"] == [GAME_COG]
+        assert render.call_args.kwargs["refresh_tabs"] is True
         assert render.call_args.kwargs["error"] == "boom"
 
 
-class TestRenderGameContext:
-    """The partial learns whether the cog is blocked and which tabs to refresh."""
+class TestRenderTabs:
+    """The partial carries the sidebar tabs only when asked to refresh them."""
 
     @pytest.mark.parametrize(
-        ("game", "blocked"), [(Game.NONE, True), (Game.ANVIL, True), (Game.FOXHOLE, False)]
+        ("refresh", "game", "expected"),
+        [
+            (False, Game.NONE, None),
+            (True, Game.NONE, [BOT_COG_NAME, OPTIONS_COG]),
+            (True, Game.FOXHOLE, [BOT_COG_NAME, GAME_COG, OPTIONS_COG]),
+        ],
     )
-    async def test_context_flags(
+    async def test_cog_tabs(
         self,
         request_mock: MagicMock,
         schema_service: ConfigSchemaService,
         test_session: AsyncSession,
+        refresh: bool,
         game: Game,
-        blocked: bool,
+        expected: list[str] | None,
     ) -> None:
-        """The block message follows the game; game_disabled_cogs is passed through."""
+        """The refreshed tabs follow the game just saved."""
         service = _config_service(game=game, enabled=False)
+        service.get_enabled_cogs = AsyncMock(return_value={})
 
         with (
             patch(f"{ROUTER}.get_config_schema_service", return_value=schema_service),
@@ -272,15 +344,14 @@ class TestRenderGameContext:
             await _render_cog_settings(
                 request=request_mock,
                 guild_id=GUILD_ID,
-                cog_name=GAME_COG,
+                cog_name=BOT_COG_NAME,
                 session=test_session,
-                game_disabled_cogs=[GAME_COG],
+                refresh_tabs=refresh,
             )
 
         context = request_mock.app.state.templates.TemplateResponse.call_args.kwargs["context"]
-        expected = game_block_message(schema=GAME_SCHEMA, lang="en") if blocked else None
-        assert context["game_block_message"] == expected
-        assert context["game_disabled_cogs"] == [GAME_COG]
+        tabs = context["cog_tabs"]
+        assert (None if tabs is None else [tab["name"] for tab in tabs]) == expected
 
 
 class TestGameDependentOptions:
