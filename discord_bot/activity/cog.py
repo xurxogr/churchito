@@ -274,7 +274,7 @@ class ActivityCog(commands.Cog):
             count_muted = bool(config.get(ConfigKey.COUNT_MUTED))
             present: dict[int, tuple[Placement | None, bool]] = {}
             for channel in guild.voice_channels:
-                if channel.id not in tags:
+                if tracking.tag_for_channel(channel=channel, tags=tags) is None:
                     continue
                 for member in channel.members:
                     if member.bot or member.voice is None:
@@ -436,6 +436,25 @@ class ActivityCog(commands.Cog):
             removed = await role_sync.remove_role_from_everyone(guild=guild, role=role)
             logger.info(f"[{guild.name}] Activity: '{role.name}' removed from {removed} member(s)")
         return True
+
+    @commands.Cog.listener()
+    async def on_guild_channel_update(
+        self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
+    ) -> None:
+        """Re-evaluate who counts when a voice channel moves to another category.
+
+        A channel tracked through its category starts or stops counting when it
+        is dragged in or out of it, without anyone changing their voice state.
+
+        Args:
+            before (discord.abc.GuildChannel): Channel before the update
+            after (discord.abc.GuildChannel): Channel after the update
+        """
+        if not isinstance(after, discord.VoiceChannel):
+            return
+        if before.category_id == after.category_id or not after.members:
+            return
+        await self._resync_guild(after.guild)
 
     # ===== CONFIG CHANGE CALLBACKS =====
 

@@ -34,6 +34,7 @@ from discord_bot.web.views.cog_settings import (
     build_preview_data,
     get_locked_options,
     list_assignable_roles,
+    list_categories,
     list_selectable_roles,
     list_sendable_channels,
     list_voice_channels,
@@ -241,6 +242,7 @@ class GuildContext(NamedTuple):
     guild: Any
     channels: list[dict[str, Any]]
     voice_channels: list[dict[str, Any]]
+    categories: list[dict[str, Any]]
     roles: list[dict[str, Any]]
     assignable_roles: list[dict[str, Any]]
     locked_options: dict[str, dict[str, Any]]
@@ -259,7 +261,7 @@ def _guild_context(bot: Any, guild_id: int, cog_name: str) -> GuildContext:
         cog_name (str): Cog name
 
     Returns:
-        GuildContext: Guild (or None), sendable channels, voice channels, all roles,
+        GuildContext: Guild (or None), sendable channels, voice channels, categories, all roles,
             assignable roles and locked options
     """
     if not bot:
@@ -267,6 +269,7 @@ def _guild_context(bot: Any, guild_id: int, cog_name: str) -> GuildContext:
             guild=None,
             channels=[],
             voice_channels=[],
+            categories=[],
             roles=[],
             assignable_roles=[],
             locked_options={},
@@ -274,18 +277,21 @@ def _guild_context(bot: Any, guild_id: int, cog_name: str) -> GuildContext:
     discord_guild = bot.get_guild(guild_id)
     channels: list[dict[str, Any]] = []
     voice_channels: list[dict[str, Any]] = []
+    categories: list[dict[str, Any]] = []
     roles: list[dict[str, Any]] = []
     assignable_roles: list[dict[str, Any]] = []
     if discord_guild:
         bot_member = discord_guild.get_member(bot.user.id)
         channels = list_sendable_channels(guild=discord_guild, bot_member=bot_member)
         voice_channels = list_voice_channels(guild=discord_guild)
+        categories = list_categories(guild=discord_guild)
         roles = list_selectable_roles(guild=discord_guild)
         assignable_roles = list_assignable_roles(guild=discord_guild)
     return GuildContext(
         guild=discord_guild,
         channels=channels,
         voice_channels=voice_channels,
+        categories=categories,
         roles=roles,
         assignable_roles=assignable_roles,
         locked_options=get_locked_options(bot=bot, cog_name=cog_name),
@@ -351,9 +357,9 @@ async def _render_cog_settings(
     game_blocked = game is not None and not schema.supports_game(game)
     block_message = game_block_message(schema=schema, lang=lang) if game_blocked else None
 
-    discord_guild, channels, voice_channels, roles, assignable_roles, locked_options = (
-        _guild_context(bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name)
-    )
+    guild_context = _guild_context(bot=request.app.state.bot, guild_id=guild_id, cog_name=cog_name)
+    discord_guild = guild_context.guild
+    locked_options = guild_context.locked_options
     cog_translations = get_i18n_service().get_cog_translations(cog_name, lang)
 
     # Locked options and those the guild's game doesn't use don't appear in the UI
@@ -396,10 +402,11 @@ async def _render_cog_settings(
             "enabled": is_enabled,
             "game_block_message": block_message,
             "game_disabled_cogs": game_disabled_cogs or [],
-            "channels": channels,
-            "voice_channels": voice_channels,
-            "roles": roles,
-            "assignable_roles": assignable_roles,
+            "channels": guild_context.channels,
+            "voice_channels": guild_context.voice_channels,
+            "categories": guild_context.categories,
+            "roles": guild_context.roles,
+            "assignable_roles": guild_context.assignable_roles,
             "ConfigOptionType": ConfigOptionType,
             "error": error,
             "global_placeholders": GLOBAL_PLACEHOLDERS,

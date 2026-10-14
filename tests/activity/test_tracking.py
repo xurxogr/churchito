@@ -10,6 +10,7 @@ from discord_bot.activity.tracking import OpenSession, Placement
 FRONT_ID = 101
 LOGI_ID = 102
 LOBBY_ID = 103
+WAR_CATEGORY_ID = 200
 
 CONFIG = {
     "tracked_channels": [
@@ -25,6 +26,7 @@ CONFIG = {
 def voice_state(
     *,
     channel_id: int | None,
+    category_id: int | None = None,
     self_mute: bool = False,
     self_deaf: bool = False,
     mute: bool = False,
@@ -38,6 +40,7 @@ def voice_state(
         state.channel = MagicMock()
         state.channel.id = channel_id
         state.channel.name = f"channel-{channel_id}"
+        state.channel.category_id = category_id
     state.self_mute = self_mute
     state.self_deaf = self_deaf
     state.mute = mute
@@ -122,6 +125,29 @@ def test_is_in_tracked_channel() -> None:
     assert not tracking.is_in_tracked_channel(voice_state(channel_id=LOBBY_ID), tags)
     assert not tracking.is_in_tracked_channel(voice_state(channel_id=None), tags)
     assert not tracking.is_in_tracked_channel(None, tags)
+
+
+def test_tag_for_channel_through_its_category() -> None:
+    """A channel under a tracked category takes its tag; one listed on its own keeps its own."""
+    tags = {WAR_CATEGORY_ID: "front", LOGI_ID: "logi"}
+    in_category = voice_state(channel_id=LOBBY_ID, category_id=WAR_CATEGORY_ID).channel
+    listed = voice_state(channel_id=LOGI_ID, category_id=WAR_CATEGORY_ID).channel
+    elsewhere = voice_state(channel_id=LOBBY_ID, category_id=999).channel
+    no_category = voice_state(channel_id=LOBBY_ID).channel
+    assert tracking.tag_for_channel(channel=in_category, tags=tags) == "front"
+    assert tracking.tag_for_channel(channel=listed, tags=tags) == "logi"
+    assert tracking.tag_for_channel(channel=elsewhere, tags=tags) is None
+    assert tracking.tag_for_channel(channel=no_category, tags=tags) is None
+
+
+def test_placement_and_presence_through_a_tracked_category() -> None:
+    """A member in any channel of a tracked category counts under that channel."""
+    tags = tracking.tracked_tags({"tracked_channels": [{"channel": WAR_CATEGORY_ID, "tag": "War"}]})
+    voice = voice_state(channel_id=LOBBY_ID, category_id=WAR_CATEGORY_ID)
+    placement = tracking.placement_for(voice=voice, tags=tags, count_muted=True)
+    assert placement == Placement(channel_id=LOBBY_ID, channel_name="channel-103", tag="war")
+    assert tracking.is_in_tracked_channel(voice, tags)
+    assert not tracking.is_in_tracked_channel(voice_state(channel_id=LOBBY_ID), tags)
 
 
 def test_matches() -> None:

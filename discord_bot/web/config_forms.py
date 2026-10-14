@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 # Bound the JSON payloads of table/embed options to prevent DoS
 MAX_JSON_SIZE = 100_000  # 100KB
 # Table column types whose cells hold Discord IDs (submitted as strings)
-ID_COLUMN_TYPES = frozenset({"role", "channel", "voice_channel"})
+ID_COLUMN_TYPES = frozenset({"role", "channel", "voice_channel", "voice_channel_or_category"})
 
 # Option types whose empty string is a valid value (clears or selects the empty option)
 _PRESERVE_EMPTY_TYPES = frozenset(

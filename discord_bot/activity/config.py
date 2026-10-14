@@ -51,7 +51,7 @@ MIN_HOURS_LOWER_BOUND = 1
 
 
 def validate_tracked_channels(value: Any) -> str | None:
-    """Reject a tracked channels table that lists the same channel twice.
+    """Reject a tracked channels table that lists the same channel or category twice.
 
     Tags are compared case-insensitively and trimmed, so two rows cannot hide
     the same tag under different spellings either.
@@ -69,7 +69,7 @@ def validate_tracked_channels(value: Any) -> str | None:
         if not tag:
             return f"Row {index}: the tag cannot be blank"
         if channel in seen:
-            return f"Row {index}: the channel is already in the table"
+            return f"Row {index}: the channel or category is already in the table"
         seen.add(channel)
     return None
 
@@ -107,17 +107,19 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
             key=ConfigKey.TRACKED_CHANNELS,
             name="Tracked voice channels",
             description=(
-                "Voice channels whose presence counts, each with a tag (for example "
-                "'front' and 'logistics'). Time is stored per tag, so later rules can "
-                "require hours of one tag only. Channels not listed do not count."
+                "Voice channels or categories whose presence counts, each with a tag (for "
+                "example 'front' and 'logistics'). A category counts every voice channel "
+                "under it, including those created later; a channel listed on its own "
+                "keeps its tag over its category's. Time is stored per tag, so later rules "
+                "can require hours of one tag only. Channels not listed do not count."
             ),
             option_type=ConfigOptionType.TABLE,
             default=[],
             columns=[
                 {
                     "key": TrackedChannelColumn.CHANNEL,
-                    "name": "Voice channel",
-                    "type": "voice_channel",
+                    "name": "Voice channel or category",
+                    "type": "voice_channel_or_category",
                     "required": True,
                 },
                 {

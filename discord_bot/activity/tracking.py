@@ -29,7 +29,7 @@ class Placement(NamedTuple):
 
 
 def tracked_tags(config: dict[str, Any]) -> dict[int, str]:
-    """Map of voice channel ID to tag from the guild configuration.
+    """Map of voice channel or category ID to tag from the guild configuration.
 
     Rows with a missing channel or a blank tag are ignored; tags are trimmed
     and lower-cased so totals never split over spelling differences.
@@ -38,7 +38,7 @@ def tracked_tags(config: dict[str, Any]) -> dict[int, str]:
         config (dict[str, Any]): Cog configuration of the guild
 
     Returns:
-        dict[int, str]: Channel ID to normalized tag
+        dict[int, str]: Channel or category ID to normalized tag
     """
     tags: dict[int, str] = {}
     for row in config.get(ConfigKey.TRACKED_CHANNELS) or []:
@@ -48,6 +48,25 @@ def tracked_tags(config: dict[str, Any]) -> dict[int, str]:
             continue
         tags[int(channel)] = tag
     return tags
+
+
+def tag_for_channel(channel: discord.abc.GuildChannel, tags: dict[int, str]) -> str | None:
+    """Tag a voice channel counts under, listed on its own or through its category.
+
+    A channel listed on its own wins over its category, so one channel of a
+    tracked category can carry a different tag.
+
+    Args:
+        channel (discord.abc.GuildChannel): Voice channel the member sits in
+        tags (dict[int, str]): Tracked channel or category ID to tag
+
+    Returns:
+        str | None: Tag of the channel, or None when it is not tracked
+    """
+    tag = tags.get(channel.id)
+    if tag is not None:
+        return tag
+    return tags.get(channel.category_id) if channel.category_id is not None else None
 
 
 def is_deafened(voice: discord.VoiceState) -> bool:
@@ -83,7 +102,7 @@ def placement_for(
 
     Args:
         voice (discord.VoiceState | None): Current voice state, None when not in voice
-        tags (dict[int, str]): Tracked channel ID to tag
+        tags (dict[int, str]): Tracked channel or category ID to tag
         count_muted (bool): Whether members who are muted (but hear) count
 
     Returns:
@@ -91,7 +110,7 @@ def placement_for(
     """
     if voice is None or voice.channel is None:
         return None
-    tag = tags.get(voice.channel.id)
+    tag = tag_for_channel(channel=voice.channel, tags=tags)
     if tag is None:
         return None
     if is_deafened(voice):
@@ -106,12 +125,16 @@ def is_in_tracked_channel(voice: discord.VoiceState | None, tags: dict[int, str]
 
     Args:
         voice (discord.VoiceState | None): Current voice state, None when not in voice
-        tags (dict[int, str]): Tracked channel ID to tag
+        tags (dict[int, str]): Tracked channel or category ID to tag
 
     Returns:
-        bool: True when the channel has a tag
+        bool: True when the channel or its category has a tag
     """
-    return voice is not None and voice.channel is not None and voice.channel.id in tags
+    return (
+        voice is not None
+        and voice.channel is not None
+        and tag_for_channel(channel=voice.channel, tags=tags) is not None
+    )
 
 
 def matches(open_session: OpenSession | None, placement: Placement | None) -> bool:

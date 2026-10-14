@@ -285,7 +285,7 @@
       "options": {
         "tracked_channels": {
           "name": "Canales de voz seguidos",
-          "description": "Canales de voz cuya presencia cuenta, cada uno con una etiqueta (por ejemplo 'frente' y 'logistica'). El tiempo se guarda por etiqueta, así más adelante una regla puede exigir horas de una sola. Los canales que no estén en la lista no cuentan."
+          "description": "Canales de voz o categorías cuya presencia cuenta, cada uno con una etiqueta (por ejemplo 'frente' y 'logistica'). Una categoría cuenta todos los canales de voz que tenga debajo, también los que se creen después; un canal puesto por separado mantiene su etiqueta por encima de la de su categoría. El tiempo se guarda por etiqueta, así más adelante una regla puede exigir horas de una sola. Los canales que no estén en la lista no cuentan."
         },
         "count_muted": {
           "name": "Contar a los silenciados",
@@ -306,7 +306,7 @@
         }
       },
       "columns": {
-        "channel": "Canal de voz",
+        "channel": "Canal de voz o categoría",
         "tag": "Etiqueta",
         "min_hours": "Horas mínimas",
         "role": "Rol a otorgar"

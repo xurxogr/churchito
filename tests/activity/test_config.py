@@ -25,15 +25,15 @@ def test_schema_identity() -> None:
     ]
 
 
-def test_tracked_channels_is_a_voice_channel_table() -> None:
-    """The table has a required voice channel column and a required tag column."""
+def test_tracked_channels_is_a_voice_channel_or_category_table() -> None:
+    """The table has a required voice channel or category column and a required tag column."""
     option = ACTIVITY_CONFIG_SCHEMA.get_option(ConfigKey.TRACKED_CHANNELS)
     assert option is not None
     assert option.option_type == ConfigOptionType.TABLE
     assert option.default == []
     assert option.columns is not None
     by_key = {column["key"]: column for column in option.columns}
-    assert by_key[TrackedChannelColumn.CHANNEL]["type"] == "voice_channel"
+    assert by_key[TrackedChannelColumn.CHANNEL]["type"] == "voice_channel_or_category"
     assert by_key[TrackedChannelColumn.CHANNEL]["required"] is True
     assert by_key[TrackedChannelColumn.TAG]["type"] == "string"
     assert by_key[TrackedChannelColumn.TAG]["max_length"] == 50

@@ -23,6 +23,7 @@ OTHER_USER_ID = 444555666
 FRONT_ID = 1001
 LOGI_ID = 1002
 LOBBY_ID = 1003
+WAR_CATEGORY_ID = 2001
 ROLE_ID = 501
 RULES = [{"tag": "", "min_hours": 2, "role": ROLE_ID}]
 
@@ -77,12 +78,15 @@ async def participants_of(db: DatabaseService, war_id: int) -> list[int]:
         return [row.user_id for row in await ActivityService(session).list_participants(war_id)]
 
 
-def make_channel(channel_id: int, members: list[MagicMock] | None = None) -> MagicMock:
+def make_channel(
+    channel_id: int, members: list[MagicMock] | None = None, category_id: int | None = None
+) -> MagicMock:
     """Voice channel mock."""
     channel = MagicMock(spec=discord.VoiceChannel)
     channel.id = channel_id
     channel.name = f"voice-{channel_id}"
     channel.members = members or []
+    channel.category_id = category_id
     return channel
 
 
@@ -341,6 +345,56 @@ async def test_voice_event_outside_tracked_channels_is_ignored(
 
     assert await participants_of(test_database, war_id) == []
     assert cog._open == {}
+
+
+@pytest.mark.asyncio
+async def test_join_channel_of_tracked_category_opens_session(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Any voice channel under a tracked category counts under the category's tag."""
+    await set_config(test_database, tracked_channels=[{"channel": WAR_CATEGORY_ID, "tag": "war"}])
+    war_id = await start_war(test_database)
+    lobby = channel_of(mock_guild, LOBBY_ID)
+    lobby.category_id = WAR_CATEGORY_ID
+
+    await cog.on_voice_state_update(make_member(mock_guild), voice_state(None), voice_state(lobby))
+
+    sessions = await sessions_of(test_database, war_id)
+    assert sessions == [{"user_id": USER_ID, "tag": "war", "channel_id": LOBBY_ID, "open": True}]
+
+
+@pytest.mark.asyncio
+async def test_channel_moved_into_tracked_category_starts_counting(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Dragging an occupied voice channel into a tracked category opens sessions."""
+    await set_config(test_database, tracked_channels=[{"channel": WAR_CATEGORY_ID, "tag": "war"}])
+    war_id = await start_war(test_database)
+    before = make_channel(LOBBY_ID)
+    after = channel_of(mock_guild, LOBBY_ID)
+    after.guild = mock_guild
+    after.category_id = WAR_CATEGORY_ID
+    after.members = [make_member(mock_guild, voice=voice_state(after))]
+
+    await cog.on_guild_channel_update(before, after)
+
+    sessions = await sessions_of(test_database, war_id)
+    assert sessions == [{"user_id": USER_ID, "tag": "war", "channel_id": LOBBY_ID, "open": True}]
+
+
+@pytest.mark.asyncio
+async def test_channel_update_without_category_move_does_not_resync(
+    cog: ActivityCog, mock_guild: MagicMock
+) -> None:
+    """Renames, empty channels and text channels leave the sessions alone."""
+    occupied = make_channel(LOBBY_ID, members=[make_member(mock_guild)])
+    moved_empty = make_channel(LOBBY_ID, category_id=WAR_CATEGORY_ID)
+    text_channel = MagicMock(spec=discord.TextChannel)
+    with patch.object(cog, "_resync_guild", AsyncMock()) as resync:
+        await cog.on_guild_channel_update(make_channel(LOBBY_ID), occupied)
+        await cog.on_guild_channel_update(make_channel(LOBBY_ID), moved_empty)
+        await cog.on_guild_channel_update(text_channel, text_channel)
+    resync.assert_not_awaited()
 
 
 # ===== WAR EVENTS =====

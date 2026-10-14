@@ -46,7 +46,7 @@ guild_cogs_enabled(guild_id, cog_name, enabled)     ◄─ is_cog_enabled / set_
 CogConfigCache / TTLCache ─ per-cog snapshot, invalidated on on_config_changed
 ```
 Option types: string, textarea, integer, boolean, channel, role, channel_list, role_list,
-text_choice, table (cols: string/textarea/integer/boolean/choice/role/channel/voice_channel), embed, embed_sections.
+text_choice, table (cols: string/textarea/integer/boolean/choice/role/channel/voice_channel/voice_channel_or_category), embed, embed_sections.
 `get_locked_options()` on a cog greys out options in the dashboard.
 
 ## Game per Guild (common/enums/game.py)

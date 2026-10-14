@@ -14,6 +14,7 @@ from discord_bot.web.views.cog_settings import (
     format_relative_time,
     get_locked_options,
     list_assignable_roles,
+    list_categories,
     list_selectable_roles,
     list_sendable_channels,
     list_voice_channels,
@@ -125,6 +126,21 @@ class TestGuildLists:
 
         assert [c["id"] for c in result] == ["4", "1", "3"]
         assert result[1] == {"id": "1", "name": "alpha", "category": "B"}
+
+    def test_categories_keep_discord_order(self) -> None:
+        """Every category is listed with a string ID, in the order Discord gives them."""
+        guild = _guild([], [])
+        categories = []
+        for category_id, name in ((9, "War"), (2, "Social")):
+            category = MagicMock(spec=discord.CategoryChannel)
+            category.id = category_id
+            category.name = name
+            categories.append(category)
+        guild.categories = categories
+
+        result = list_categories(guild=guild)
+
+        assert result == [{"id": "9", "name": "War"}, {"id": "2", "name": "Social"}]
 
     def test_assignable_roles_excludes_everyone_and_higher_roles(self) -> None:
         """@everyone and roles at or above the bot's top role are excluded; sorted by name."""

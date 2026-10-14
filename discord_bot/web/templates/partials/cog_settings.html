@@ -595,6 +595,20 @@
                                     <option value="{{ ch.id }}" {% if row[col.key]|string == ch.id|string %}selected{% endif %}>🔊 {{ ch.name }}</option>
                                     {% endfor %}
                                 </select>
+                                {% elif col.type == 'voice_channel_or_category' %}
+                                <select class="select select-sm" data-col="{{ col.key }}" onchange="trackTableChange('{{ option.key }}')">
+                                    <option value="">-- Select --</option>
+                                    <optgroup label="Categories">
+                                        {% for cat in categories %}
+                                        <option value="{{ cat.id }}" {% if row[col.key]|string == cat.id|string %}selected{% endif %}>📁 {{ cat.name }}</option>
+                                        {% endfor %}
+                                    </optgroup>
+                                    <optgroup label="Voice channels">
+                                        {% for ch in voice_channels %}
+                                        <option value="{{ ch.id }}" {% if row[col.key]|string == ch.id|string %}selected{% endif %}>🔊 {{ ch.name }}{% if ch.category %} ({{ ch.category }}){% endif %}</option>
+                                        {% endfor %}
+                                    </optgroup>
+                                </select>
                                 {% elif col.type == 'choice' %}
                                 <select class="select select-sm" data-col="{{ col.key }}" onchange="trackTableChange('{{ option.key }}')">
                                     {% for label, val in col.choices %}
@@ -629,6 +643,7 @@
                     window.tableAssignableRoles = {{ assignable_roles | tojson }};
                     window.tableChannels = {{ channels | tojson }};
                     window.tableVoiceChannels = {{ voice_channels | tojson }};
+                    window.tableCategories = {{ categories | tojson }};
                 </script>
             </div>
 
@@ -1125,7 +1140,7 @@ function getTableData(optionKey) {
                 rowData[col.key] = el.checked;
             } else if (col.type === 'integer') {
                 rowData[col.key] = el.value ? parseInt(el.value, 10) : null;
-            } else if (col.type === 'role' || col.type === 'channel' || col.type === 'voice_channel') {
+            } else if (['role', 'channel', 'voice_channel', 'voice_channel_or_category'].includes(col.type)) {
                 rowData[col.key] = el.value || null;
             } else {
                 rowData[col.key] = el.value || '';
@@ -1302,6 +1317,7 @@ function addTableRow(optionKey) {
     const assignableRoles = window.tableAssignableRoles || [];
     const channels = window.tableChannels || [];
     const voiceChannels = window.tableVoiceChannels || [];
+    const categories = window.tableCategories || [];
 
     const tr = document.createElement('tr');
     tr.setAttribute('data-row-index', tbody.children.length);
@@ -1339,6 +1355,18 @@ function addTableRow(optionKey) {
             select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
             select.innerHTML = '<option value="">-- Select --</option>' +
                 voiceChannels.map(c => `<option value="${escapeHtml(c.id)}">🔊 ${escapeHtml(c.name)}</option>`).join('');
+            td.appendChild(select);
+        } else if (col.type === 'voice_channel_or_category') {
+            const select = document.createElement('select');
+            select.className = 'select select-sm';
+            select.setAttribute('data-col', col.key);
+            select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
+            select.innerHTML = '<option value="">-- Select --</option>' +
+                '<optgroup label="Categories">' +
+                categories.map(c => `<option value="${escapeHtml(c.id)}">📁 ${escapeHtml(c.name)}</option>`).join('') +
+                '</optgroup><optgroup label="Voice channels">' +
+                voiceChannels.map(c => `<option value="${escapeHtml(c.id)}">🔊 ${escapeHtml(c.name)}${c.category ? ` (${escapeHtml(c.category)})` : ''}</option>`).join('') +
+                '</optgroup>';
             td.appendChild(select);
         } else if (col.type === 'choice' && col.choices) {
             const select = document.createElement('select');

@@ -107,6 +107,18 @@ def list_voice_channels(guild: discord.Guild) -> list[dict[str, Any]]:
     return channels
 
 
+def list_categories(guild: discord.Guild) -> list[dict[str, Any]]:
+    """List every channel category in its Discord order.
+
+    Args:
+        guild (discord.Guild): Guild to inspect
+
+    Returns:
+        list[dict[str, Any]]: Rows with string ``id`` (avoids JS precision loss) and ``name``
+    """
+    return [{"id": str(category.id), "name": category.name} for category in guild.categories]
+
+
 def _role_rows(roles: list[discord.Role]) -> list[dict[str, Any]]:
     """Turn roles into dropdown rows sorted by name.
 

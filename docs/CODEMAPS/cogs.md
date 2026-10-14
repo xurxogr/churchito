@@ -62,7 +62,7 @@ WAR_STARTED → take roles back (role_removal=war_start) → _resync_guild
 WAR_ENDED   → close_open_sessions → take back (war_end) else final grant
 ```
 - Deafened never counts; muted counts unless `count_muted=false`
-- Config: tracked_channels (table voice_channel+tag), count_muted, role_rules (tag?, min_hours, role), role_removal (never|war_end|war_start)
+- Config: tracked_channels (table voice_channel_or_category+tag; a category covers every voice channel under it, a channel listed alone wins; moving a channel between categories resyncs), count_muted, role_rules (tag?, min_hours, role), role_removal (never|war_end|war_start)
 - Per-guild `KeyedLocks`; startup `close_stale_sessions` + resync
 
 ## Shared

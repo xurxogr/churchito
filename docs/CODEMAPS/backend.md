@@ -33,7 +33,7 @@ guild owner | configured admin roles. `get_db_session` yields AsyncSession.
 ## Option Save Pipeline
 ```
 form str ─► config_forms.convert_form_value (int/JSON/table/embed; ID cols → int,
-            ID_COLUMN_TYPES = role, channel, voice_channel)
+            ID_COLUMN_TYPES = role, channel, voice_channel, voice_channel_or_category)
          ─► config_validation.prepare_option_value / validate_option_value
             (channel perms, manageable_only roles, custom_validator)
          ─► ConfigService.set_value(s) → commit
@@ -45,7 +45,7 @@ the game doesn't support is refused (`is_blocked_by_game`).
 Panels: `panel_forms.py` parses snowflakes, role mappings, required roles.
 
 ## View Builders (web/views/cog_settings.py)
-`list_sendable_channels`, `list_voice_channels`, `list_selectable_roles`, `list_assignable_roles`,
+`list_sendable_channels`, `list_voice_channels`, `list_categories`, `list_selectable_roles`, `list_assignable_roles`,
 `get_locked_options`, `build_option_data` (translated via i18n), `build_preview_data` (embed preview).
 IDs sent to JS as strings (precision).
 

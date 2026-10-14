@@ -242,6 +242,10 @@ class TestCogSettings:
         mock_voice.name = "Front line"
         mock_voice.category = None
         mock_guild.voice_channels = [mock_voice]
+        mock_category = MagicMock()
+        mock_category.id = 888
+        mock_category.name = "War"
+        mock_guild.categories = [mock_category]
         mock_guild.roles = [mock_everyone_role, mock_role]
         mock_guild.get_channel.return_value = mock_channel
         mock_guild.get_role.return_value = mock_role
@@ -275,6 +279,7 @@ class TestCogSettings:
             assert context["voice_channels"] == [
                 {"id": "777", "name": "Front line", "category": None}
             ]
+            assert context["categories"] == [{"id": "888", "name": "War"}]
             assert len(context["roles"]) == 1  # @everyone excluded
             assert len(context["assignable_roles"]) == 1  # below the bot's top role
 
@@ -1375,6 +1380,23 @@ class TestConvertFormValueTable:
             option_type=ConfigOptionType.TABLE,
             columns=[
                 {"key": "channel", "name": "Voice channel", "type": "voice_channel"},
+                {"key": "tag", "name": "Tag", "type": "string"},
+            ],
+        )
+        value = '[{"channel": "789012", "tag": "front"}]'
+
+        result = convert_form_value(value, ConfigOptionType.TABLE, option)
+
+        assert result == [{"channel": 789012, "tag": "front"}]
+
+    def test_table_with_voice_channel_or_category_column_converts_to_int(self) -> None:
+        """Voice channel or category columns hold IDs like channel ones."""
+        option = ConfigOption(
+            key="test_table",
+            name="Test Table",
+            option_type=ConfigOptionType.TABLE,
+            columns=[
+                {"key": "channel", "name": "Where", "type": "voice_channel_or_category"},
                 {"key": "tag", "name": "Tag", "type": "string"},
             ],
         )
