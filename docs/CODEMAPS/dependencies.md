@@ -31,7 +31,7 @@ Game data: `common/utils/game_data.py` (hex/city list, bundled `discord_bot/data
 ## Settings (common/core/settings/, env `SECTION__KEY`, JSON `~/.config/discord-bot/config.json`)
 | Block | Keys (main) |
 |-------|-------------|
-| bot | token, command_prefix, owner_id, event_loop_warning_threshold |
+| bot | token, command_prefix, owner_id, event_loop_warning_threshold, presences_intent (privileged, opt-in) |
 | database | url (sqlite / postgres), echo, pool_recycle |
 | web | enabled, host, port, root_path, secret_key, client_id/secret, redirect_uri, owner_ids, https_only, trusted_hosts, rate_limit_enabled, session_max_age |
 | verification | api_url, api_key, api_timeout, sync_url |

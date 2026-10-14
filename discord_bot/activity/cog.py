@@ -26,15 +26,19 @@ from discord_bot.activity.service import ActivityService
 from discord_bot.activity.tracking import OpenSession, Placement
 from discord_bot.bot import DiscordBot
 from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.enums.game import GAME_KEY, Game
 from discord_bot.common.services.cog_config_cache import CogConfigCache
 from discord_bot.common.services.config_schema_service import get_config_schema_service
+from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.utils import KeyedLocks
 from discord_bot.wars.service import WarService
 
 logger = logging.getLogger(__name__)
 
 # Config keys whose change re-evaluates who is counting in the guild
-TRACKING_KEYS = frozenset({ConfigKey.TRACKED_CHANNELS, ConfigKey.COUNT_MUTED})
+TRACKING_KEYS = frozenset(
+    {ConfigKey.TRACKED_CHANNELS, ConfigKey.COUNT_MUTED, ConfigKey.COUNT_OTHER_GAMES, GAME_KEY}
+)
 
 
 class ActivityCog(commands.Cog):
@@ -50,6 +54,8 @@ class ActivityCog(commands.Cog):
         self._config_cache = CogConfigCache(database=bot.database, cog_name=COG_NAME)
         # Active war per guild, kept current by the war events
         self._war_ids: dict[int, int] = {}
+        # Game each guild plays, dropped whenever its configuration changes
+        self._games: dict[int, Game] = {}
         # Open sessions: {guild_id: {user_id: OpenSession}}
         self._open: dict[int, dict[int, OpenSession]] = {}
         # One lock per guild so a voice event, a war event and a config
@@ -61,10 +67,20 @@ class ActivityCog(commands.Cog):
     def get_locked_options(self) -> dict[str, dict[str, Any]]:
         """Get options locked by deployment configuration.
 
+        Without the presence intent members' games are unknown, so the
+        option that filters them out is locked.
+
         Returns:
             dict[str, dict[str, Any]]: Map of key -> {locked, reason}
         """
-        return {}
+        if self.bot.intents.presences:
+            return {}
+        return {
+            ConfigKey.COUNT_OTHER_GAMES: {
+                "locked": True,
+                "reason": "Needs the presence intent, disabled by the system administrator",
+            }
+        }
 
     # ===== LIFECYCLE =====
 
@@ -163,6 +179,24 @@ class ActivityCog(commands.Cog):
         self._war_ids[guild_id] = war.id
         return war.id
 
+    async def _required_game(self, *, guild_id: int, config: dict[str, Any]) -> Game | None:
+        """The guild's game when members visibly playing another one must not count.
+
+        Args:
+            guild_id (int): Guild ID
+            config (dict[str, Any]): Cog configuration of the guild
+
+        Returns:
+            Game | None: The guild's game, or None when whatever members play counts
+        """
+        if config.get(ConfigKey.COUNT_OTHER_GAMES) or not self.bot.intents.presences:
+            return None
+        if guild_id not in self._games:
+            async with self.bot.database.session() as session:
+                self._games[guild_id] = await ConfigService(session).get_game(guild_id)
+        game = self._games[guild_id]
+        return None if game == Game.NONE else game
+
     # ===== VOICE EVENTS =====
 
     @commands.Cog.listener()
@@ -190,8 +224,57 @@ class ActivityCog(commands.Cog):
             after, tags
         ):
             return
+        await self._update_member(member=member, war_id=war_id, voice=after, config=config)
+
+    @commands.Cog.listener()
+    async def on_presence_update(self, before: discord.Member, after: discord.Member) -> None:
+        """Pause or resume counting when a member in voice starts or stops a game.
+
+        Args:
+            before (discord.Member): Member before the presence change
+            after (discord.Member): Member after the presence change
+        """
+        if after.bot or after.voice is None:
+            return
+        if tracking.playing_names(before.activities) == tracking.playing_names(after.activities):
+            return
+        guild = after.guild
+        if not await self._is_cog_enabled(guild.id):
+            return
+        war_id = await self._active_war_id(guild.id)
+        if war_id is None:
+            return
+        config = await self._get_config(guild.id)
+        if config.get(ConfigKey.COUNT_OTHER_GAMES):
+            return
+        if not tracking.is_in_tracked_channel(after.voice, tracking.tracked_tags(config)):
+            return
+        await self._update_member(member=after, war_id=war_id, voice=after.voice, config=config)
+
+    async def _update_member(
+        self,
+        *,
+        member: discord.Member,
+        war_id: int,
+        voice: discord.VoiceState | None,
+        config: dict[str, Any],
+    ) -> None:
+        """Re-evaluate one member and bring their session in line.
+
+        Args:
+            member (discord.Member): Member to evaluate
+            war_id (int): Active war
+            voice (discord.VoiceState | None): Member's current voice state
+            config (dict[str, Any]): Cog configuration of the guild
+        """
+        guild = member.guild
+        tags = tracking.tracked_tags(config)
         placement = tracking.placement_for(
-            voice=after, tags=tags, count_muted=bool(config.get(ConfigKey.COUNT_MUTED))
+            voice=voice,
+            tags=tags,
+            count_muted=bool(config.get(ConfigKey.COUNT_MUTED)),
+            activities=member.activities,
+            required_game=await self._required_game(guild_id=guild.id, config=config),
         )
         async with self._guild_locks.acquire(guild.id):
             async with self.bot.database.session() as session:
@@ -202,7 +285,7 @@ class ActivityCog(commands.Cog):
                     war_id=war_id,
                     user_id=member.id,
                     placement=placement,
-                    participant=tracking.is_in_tracked_channel(after, tags),
+                    participant=tracking.is_in_tracked_channel(voice, tags),
                 )
                 await session.commit()
 
@@ -272,6 +355,7 @@ class ActivityCog(commands.Cog):
             config = await self._get_config(guild.id)
             tags = tracking.tracked_tags(config)
             count_muted = bool(config.get(ConfigKey.COUNT_MUTED))
+            required_game = await self._required_game(guild_id=guild.id, config=config)
             present: dict[int, tuple[Placement | None, bool]] = {}
             for channel in guild.voice_channels:
                 if tracking.tag_for_channel(channel=channel, tags=tags) is None:
@@ -280,7 +364,11 @@ class ActivityCog(commands.Cog):
                     if member.bot or member.voice is None:
                         continue
                     placement = tracking.placement_for(
-                        voice=member.voice, tags=tags, count_muted=count_muted
+                        voice=member.voice,
+                        tags=tags,
+                        count_muted=count_muted,
+                        activities=member.activities,
+                        required_game=required_game,
                     )
                     present[member.id] = (placement, True)
             for user_id in list(self._open.get(guild.id, {})):
@@ -468,6 +556,7 @@ class ActivityCog(commands.Cog):
         async with self._guild_locks.acquire(guild.id):
             await self._close_guild_sessions(guild)
         self._war_ids.pop(guild.id, None)
+        self._games.pop(guild.id, None)
         self._config_cache.invalidate(guild.id)
 
     async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
@@ -489,6 +578,7 @@ class ActivityCog(commands.Cog):
             keys (list[str]): Configuration keys that changed
         """
         self._config_cache.invalidate(guild.id)
+        self._games.pop(guild.id, None)
         if set(keys) & TRACKING_KEYS:
             await self._resync_guild(guild)
         if ConfigKey.ROLE_RULES in keys and await self._is_cog_enabled(guild.id):

@@ -617,6 +617,22 @@ def test_bot_initialization_sets_intents(
         intents = call_kwargs["intents"]
         assert intents.message_content is True
         assert intents.members is True
+        assert intents.presences is False
+
+
+def test_presences_intent_follows_the_setting(
+    test_settings: AppSettings, test_database: DatabaseService
+) -> None:
+    """The privileged presence intent is only requested when the deployment opts in."""
+    settings = test_settings.model_copy(
+        update={"bot": test_settings.bot.model_copy(update={"presences_intent": True})}
+    )
+    with patch("discord_bot.bot.commands.Bot.__init__") as mock_init:
+        mock_init.return_value = None
+
+        DiscordBot(settings, test_database)
+
+        assert mock_init.call_args.kwargs["intents"].presences is True
 
 
 def test_bot_initialization_with_different_settings(

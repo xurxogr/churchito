@@ -58,14 +58,15 @@ War status/result derived on the model (pending/active/ended, victory/defeat/unk
 ## activity/
 Counts voice time per member during the active war in tracked channels (each with a tag).
 ```
-on_voice_state_update → tracking.placement_for(voice, tags, count_muted)
+on_voice_state_update / on_presence_update → tracking.placement_for(voice, tags, count_muted, activities, required_game)
   → _apply_placement: open/close/move VoiceSession, register WarParticipant
 flush_loop (15 min) → flush_open_sessions → _apply_role_rules (roles.users_reaching → role_sync.grant_role)
 WAR_STARTED → take roles back (role_removal=war_start) → _resync_guild
 WAR_ENDED   → close_open_sessions → take back (war_end) else final grant
 ```
-- Deafened never counts; muted counts unless `count_muted=false`
-- Config: tracked_channels (table voice_channel_or_category+tag; a category covers every voice channel under it, a channel listed alone wins; moving a channel between categories resyncs), count_muted, role_rules (tag?, min_hours, role), role_removal (never|war_end|war_start)
+- Deafened never counts; muted counts unless `count_muted=false`; a member visibly playing a game other than
+  the guild's counts only with `count_other_games=true` (needs `bot.presences_intent`, else the option is locked)
+- Config: tracked_channels (table voice_channel_or_category+tag; a category covers every voice channel under it, a channel listed alone wins; moving a channel between categories resyncs), count_muted, count_other_games, role_rules (tag?, min_hours, role), role_removal (never|war_end|war_start)
 - Per-guild `KeyedLocks`; startup `close_stale_sessions` + resync
 
 ## Shared

@@ -18,6 +18,13 @@ class BotSettings(BaseModel):
         default=0.5,
         gt=0,
     )
+    presences_intent: bool = Field(
+        description=(
+            "Receive member presences (the game each member plays). Privileged: enable "
+            "'Presence Intent' in the Discord Developer Portal first or the bot won't connect"
+        ),
+        default=False,
+    )
 
     model_config = ConfigDict(
         extra="forbid",
@@ -28,6 +35,7 @@ class BotSettings(BaseModel):
                 "owner_id": None,
                 "description": "A Discord bot with cog-based architecture",
                 "event_loop_warning_threshold": 0.5,
+                "presences_intent": False,
             }
         },
     )

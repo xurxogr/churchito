@@ -1,11 +1,15 @@
 """Tests for the pure voice tracking decisions."""
 
+from typing import Any
 from unittest.mock import MagicMock
 
+import discord
 import pytest
+from discord.activity import ActivityTypes
 
 from discord_bot.activity import tracking
 from discord_bot.activity.tracking import OpenSession, Placement
+from discord_bot.common.enums.game import Game
 
 FRONT_ID = 101
 LOGI_ID = 102
@@ -148,6 +152,69 @@ def test_placement_and_presence_through_a_tracked_category() -> None:
     assert placement == Placement(channel_id=LOBBY_ID, channel_name="channel-103", tag="war")
     assert tracking.is_in_tracked_channel(voice, tags)
     assert not tracking.is_in_tracked_channel(voice_state(channel_id=LOBBY_ID), tags)
+
+
+def playing(name: str) -> discord.Game:
+    """A 'Playing <name>' activity."""
+    return discord.Game(name=name)
+
+
+OTHER_ACTIVITIES: list[ActivityTypes] = [
+    discord.Spotify(session_id="s", sync_id="t", name="Spotify"),
+    discord.CustomActivity(name="AFK"),
+    discord.Activity(type=discord.ActivityType.listening, name="Radio"),
+]
+
+
+def test_playing_names_only_keeps_games() -> None:
+    """Music, custom statuses and other activity types are not games."""
+    activities: list[ActivityTypes] = [
+        playing(" Foxhole "),
+        discord.Activity(type=discord.ActivityType.playing, name="X"),
+    ]
+    assert tracking.playing_names([*activities, *OTHER_ACTIVITIES]) == {"foxhole", "x"}
+    assert tracking.playing_names(OTHER_ACTIVITIES) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("activities", "game", "other"),
+    [
+        ([], Game.FOXHOLE, False),
+        (OTHER_ACTIVITIES, Game.FOXHOLE, False),
+        ([playing("Foxhole")], Game.FOXHOLE, False),
+        ([playing("Anvil Empires")], Game.ANVIL, False),
+        ([playing("Counter-Strike 2")], Game.FOXHOLE, True),
+        ([playing("Counter-Strike 2"), playing("Foxhole")], Game.FOXHOLE, False),
+        ([playing("Foxhole")], Game.ANVIL, True),
+        ([playing("Counter-Strike 2")], Game.NONE, False),
+        ([playing("Counter-Strike 2")], None, False),
+    ],
+)
+def test_is_playing_other_game(activities: list[Any], game: Game | None, other: bool) -> None:
+    """Only a member visibly playing something else, and nothing of the guild's game, is out."""
+    assert tracking.is_playing_other_game(activities=activities, required_game=game) is other
+
+
+def test_placement_skips_members_playing_another_game() -> None:
+    """The game check sits next to the mute check and keeps the member a participant."""
+    tags = tracking.tracked_tags(CONFIG)
+    voice = voice_state(channel_id=FRONT_ID)
+    other = [playing("Counter-Strike 2")]
+
+    assert (
+        tracking.placement_for(
+            voice=voice,
+            tags=tags,
+            count_muted=True,
+            activities=other,
+            required_game=Game.FOXHOLE,
+        )
+        is None
+    )
+    assert tracking.placement_for(
+        voice=voice, tags=tags, count_muted=True, activities=other, required_game=None
+    ) == Placement(channel_id=FRONT_ID, channel_name="channel-101", tag="front")
+    assert tracking.is_in_tracked_channel(voice, tags)
 
 
 def test_matches() -> None:

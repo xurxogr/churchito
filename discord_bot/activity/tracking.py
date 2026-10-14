@@ -5,11 +5,14 @@ voice state, with no I/O, so the cog's event handlers stay thin and the
 rules are testable without a bot.
 """
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 import discord
+from discord.activity import ActivityTypes
 
 from discord_bot.activity.config import ConfigKey, TrackedChannelColumn
+from discord_bot.common.enums.game import Game
 
 
 class OpenSession(NamedTuple):
@@ -95,8 +98,53 @@ def is_muted(voice: discord.VoiceState) -> bool:
     return bool(voice.self_mute or voice.mute)
 
 
+def playing_names(activities: Sequence[ActivityTypes]) -> frozenset[str]:
+    """Lower-cased names of the games a member shows as playing.
+
+    Args:
+        activities (Sequence[ActivityTypes]): Activities of the member
+
+    Returns:
+        frozenset[str]: Game names; empty when the member shows no game
+    """
+    return frozenset(
+        activity.name.strip().lower()
+        for activity in activities
+        if isinstance(activity, discord.Game | discord.Activity)
+        and activity.type == discord.ActivityType.playing
+        and activity.name
+    )
+
+
+def is_playing_other_game(
+    *, activities: Sequence[ActivityTypes], required_game: Game | None
+) -> bool:
+    """Whether a member shows a game and none of the games shown is the guild's.
+
+    Members who show no game (or hide their activity) are given the benefit
+    of the doubt. The guild's game matches any name containing it, so
+    "Anvil Empires" counts as Anvil.
+
+    Args:
+        activities (Sequence[ActivityTypes]): Activities of the member
+        required_game (Game | None): Game the member must be playing, None to skip the check
+
+    Returns:
+        bool: True when the member is visibly playing something else
+    """
+    if required_game is None or required_game == Game.NONE:
+        return False
+    names = playing_names(activities)
+    return bool(names) and not any(required_game.value in name for name in names)
+
+
 def placement_for(
-    *, voice: discord.VoiceState | None, tags: dict[int, str], count_muted: bool
+    *,
+    voice: discord.VoiceState | None,
+    tags: dict[int, str],
+    count_muted: bool,
+    activities: Sequence[ActivityTypes] = (),
+    required_game: Game | None = None,
 ) -> Placement | None:
     """Decide whether a voice state counts, and under which channel and tag.
 
@@ -104,6 +152,9 @@ def placement_for(
         voice (discord.VoiceState | None): Current voice state, None when not in voice
         tags (dict[int, str]): Tracked channel or category ID to tag
         count_muted (bool): Whether members who are muted (but hear) count
+        activities (Sequence[ActivityTypes]): Activities of the member
+        required_game (Game | None): Guild's game; members visibly playing another one
+            don't count. None counts whatever they play
 
     Returns:
         Placement | None: Channel and tag to count under, or None when nothing counts
@@ -116,6 +167,8 @@ def placement_for(
     if is_deafened(voice):
         return None
     if not count_muted and is_muted(voice):
+        return None
+    if is_playing_other_game(activities=activities, required_game=required_game):
         return None
     return Placement(channel_id=voice.channel.id, channel_name=voice.channel.name, tag=tag)
 

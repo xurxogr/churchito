@@ -4,7 +4,8 @@
     "command_prefix": "!",
     "owner_id": null,
     "description": "Un bot de Discord con arquitectura basada en cogs",
-    "event_loop_warning_threshold": 0.5
+    "event_loop_warning_threshold": 0.5,
+    "presences_intent": false
   },
   "logging": {
     "loggers": {

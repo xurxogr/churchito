@@ -12,6 +12,7 @@ from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, Config
 from discord_bot.activity.service import ActivityService
 from discord_bot.activity.tracking import OpenSession
 from discord_bot.common.enums.event_type import EventType
+from discord_bot.common.enums.game import GAME_KEY, Game
 from discord_bot.common.services.config_schema_service import get_config_schema_service
 from discord_bot.common.services.config_service import ConfigService
 from discord_bot.common.services.database import DatabaseService
@@ -109,14 +110,20 @@ def voice_state(
 
 
 def make_member(
-    guild: MagicMock, *, user_id: int = USER_ID, voice: MagicMock | None = None, bot: bool = False
+    guild: MagicMock,
+    *,
+    user_id: int = USER_ID,
+    voice: MagicMock | None = None,
+    bot: bool = False,
+    playing: str | None = None,
 ) -> MagicMock:
-    """Member mock in the test guild."""
+    """Member mock in the test guild, optionally showing a game."""
     member = MagicMock(spec=discord.Member)
     member.id = user_id
     member.bot = bot
     member.guild = guild
     member.voice = voice
+    member.activities = (discord.Game(name=playing),) if playing else ()
     return member
 
 
@@ -130,6 +137,8 @@ def mock_discord_bot(test_database: DatabaseService) -> Any:
     bot.is_ready = MagicMock(return_value=False)
     bot.wait_until_ready = AsyncMock()
     bot.event_bus = MagicMock()
+    bot.intents = discord.Intents.default()
+    bot.intents.presences = True
     return bot
 
 
@@ -395,6 +404,143 @@ async def test_channel_update_without_category_move_does_not_resync(
         await cog.on_guild_channel_update(make_channel(LOBBY_ID), moved_empty)
         await cog.on_guild_channel_update(text_channel, text_channel)
     resync.assert_not_awaited()
+
+
+# ===== MEMBERS PLAYING ANOTHER GAME =====
+
+
+@pytest.mark.asyncio
+async def test_join_while_playing_another_game_does_not_count(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Like a deafened member: a participant, but no session."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild, playing="Counter-Strike 2")
+
+    await cog.on_voice_state_update(
+        member, voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    assert await sessions_of(test_database, war_id) == []
+    assert await participants_of(test_database, war_id) == [USER_ID]
+
+
+@pytest.mark.asyncio
+async def test_presence_change_pauses_and_resumes(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Starting another game closes the session; going back to Foxhole opens a new one."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    idle = make_member(mock_guild, voice=front)
+    other = make_member(mock_guild, voice=front, playing="Counter-Strike 2")
+    foxhole = make_member(mock_guild, voice=front, playing="Foxhole")
+
+    await cog.on_voice_state_update(idle, voice_state(None), front)
+    await cog.on_presence_update(idle, other)
+    assert USER_ID not in cog._open[GUILD_ID]
+    await cog.on_presence_update(other, foxhole)
+
+    assert [row["open"] for row in await sessions_of(test_database, war_id)] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_presence_change_ignored_when_nothing_relevant_changes(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Same games, no voice, bots, opted-in guilds and untracked channels touch nothing."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    await start_war(test_database)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    lobby = voice_state(channel_of(mock_guild, LOBBY_ID))
+    with patch.object(cog, "_update_member", AsyncMock()) as update:
+        await cog.on_presence_update(
+            make_member(mock_guild, voice=front, playing="CS"),
+            make_member(mock_guild, voice=front, playing="CS"),
+        )
+        await cog.on_presence_update(make_member(mock_guild), make_member(mock_guild, playing="CS"))
+        await cog.on_presence_update(
+            make_member(mock_guild, voice=front, bot=True),
+            make_member(mock_guild, voice=front, bot=True, playing="CS"),
+        )
+        await cog.on_presence_update(
+            make_member(mock_guild, voice=lobby), make_member(mock_guild, voice=lobby, playing="CS")
+        )
+        await set_config(test_database, tracked_channels=TRACKED, count_other_games=True)
+        cog._config_cache.invalidate(GUILD_ID)
+        await cog.on_presence_update(
+            make_member(mock_guild, voice=front), make_member(mock_guild, voice=front, playing="CS")
+        )
+    update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_presence_change_ignored_without_cog_or_war(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Disabled cog and no active war skip the evaluation."""
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    before = make_member(mock_guild, voice=front)
+    after = make_member(mock_guild, voice=front, playing="CS")
+    with patch.object(cog, "_update_member", AsyncMock()) as update:
+        await set_config(test_database, enabled=False, tracked_channels=TRACKED)
+        await cog.on_presence_update(before, after)
+        await set_config(test_database, tracked_channels=TRACKED)
+        cog._config_cache.invalidate(GUILD_ID)
+        await cog.on_presence_update(before, after)
+    update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_other_games_count_when_opted_in_without_game_or_without_intent(
+    cog: ActivityCog,
+    mock_guild: MagicMock,
+    mock_discord_bot: Any,
+    test_database: DatabaseService,
+) -> None:
+    """The check only applies with the option off, a game set and the presence intent."""
+    await start_war(test_database)
+    config = {ConfigKey.COUNT_OTHER_GAMES: False}
+
+    assert await cog._required_game(guild_id=GUILD_ID, config=config) == Game.FOXHOLE
+    assert (
+        await cog._required_game(guild_id=GUILD_ID, config={ConfigKey.COUNT_OTHER_GAMES: True})
+        is None
+    )
+    cog._games[GUILD_ID] = Game.NONE
+    assert await cog._required_game(guild_id=GUILD_ID, config=config) is None
+    await cog.on_config_changed(mock_guild, [GAME_KEY])
+    assert GUILD_ID not in cog._games
+    mock_discord_bot.intents.presences = False
+    assert await cog._required_game(guild_id=GUILD_ID, config=config) is None
+
+
+def test_option_locked_without_presence_intent(cog: ActivityCog, mock_discord_bot: Any) -> None:
+    """Without presences the option cannot work, so the dashboard hides it."""
+    assert cog.get_locked_options() == {}
+    mock_discord_bot.intents.presences = False
+    assert ConfigKey.COUNT_OTHER_GAMES in cog.get_locked_options()
+
+
+@pytest.mark.asyncio
+async def test_resync_skips_members_playing_another_game(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """The guild rescan applies the same check."""
+    await set_config(test_database, tracked_channels=TRACKED)
+    war_id = await start_war(test_database)
+    front_channel = channel_of(mock_guild, FRONT_ID)
+    front_channel.members = [
+        make_member(mock_guild, voice=voice_state(front_channel), playing="CS"),
+        make_member(mock_guild, user_id=OTHER_USER_ID, voice=voice_state(front_channel)),
+    ]
+
+    await cog._on_war_started({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+
+    sessions = await sessions_of(test_database, war_id)
+    assert [row["user_id"] for row in sessions] == [OTHER_USER_ID]
 
 
 # ===== WAR EVENTS =====

@@ -105,6 +105,8 @@ class DiscordBot(commands.Bot):
         intents.message_content = True  # Required to read message content
         intents.members = True  # Required for member information
         intents.emojis_and_stickers = True  # Required for custom emoji access
+        # Privileged and opt-in: the game members play (activity tracking)
+        intents.presences = settings.bot.presences_intent
 
         # Initialize bot
         # max_messages=None disables the internal message cache: the bot only

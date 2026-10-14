@@ -290,6 +290,10 @@
           "name": "Count muted members",
           "description": "Keep counting a member who is muted (by themselves or by the server) but still hears. When off, the count pauses while they are muted and resumes when they unmute. A deafened member never counts, whatever this option says."
         },
+        "count_other_games": {
+          "name": "Count members playing another game",
+          "description": "Keep counting a member whose Discord activity shows they are playing a game other than the server's. When off, the count pauses while they play something else and resumes when they switch back or stop. Members who show no game, or hide their activity, always count."
+        },
         "role_rules": {
           "name": "Activity role rules",
           "description": "Grant a role to members who reach a number of voice hours in the active war. Leave the tag empty to count every tracked channel, or set one to count only the channels with that tag. Rules are checked every 15 minutes."

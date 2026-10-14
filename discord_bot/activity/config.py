@@ -5,6 +5,7 @@ from typing import Any
 
 from discord_bot.activity.models import TAG_MAX_LENGTH
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
 
@@ -20,6 +21,7 @@ class ConfigKey(StrEnum):
 
     TRACKED_CHANNELS = "tracked_channels"
     COUNT_MUTED = "count_muted"
+    COUNT_OTHER_GAMES = "count_other_games"
     ROLE_RULES = "role_rules"
     ROLE_REMOVAL = "role_removal"
 
@@ -144,6 +146,20 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
             ),
             option_type=ConfigOptionType.BOOLEAN,
             default=True,
+            group="Tracking",
+        ),
+        ConfigOption(
+            key=ConfigKey.COUNT_OTHER_GAMES,
+            name="Count members playing another game",
+            description=(
+                "Keep counting a member whose Discord activity shows they are playing a "
+                "game other than the server's. When off, the count pauses while they "
+                "play something else and resumes when they switch back or stop. Members "
+                "who show no game, or hide their activity, always count."
+            ),
+            option_type=ConfigOptionType.BOOLEAN,
+            default=False,
+            games=frozenset({Game.FOXHOLE, Game.ANVIL}),
             group="Tracking",
         ),
         # ===== 2. ACTIVITY ROLES =====

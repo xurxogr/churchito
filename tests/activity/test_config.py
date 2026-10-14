@@ -11,6 +11,7 @@ from discord_bot.activity.config import (
     validate_tracked_channels,
 )
 from discord_bot.common.enums.config_option_type import ConfigOptionType
+from discord_bot.common.enums.game import Game
 
 
 def test_schema_identity() -> None:
@@ -20,6 +21,7 @@ def test_schema_identity() -> None:
     assert keys == [
         ConfigKey.TRACKED_CHANNELS,
         ConfigKey.COUNT_MUTED,
+        ConfigKey.COUNT_OTHER_GAMES,
         ConfigKey.ROLE_RULES,
         ConfigKey.ROLE_REMOVAL,
     ]
@@ -38,6 +40,15 @@ def test_tracked_channels_is_a_voice_channel_or_category_table() -> None:
     assert by_key[TrackedChannelColumn.TAG]["type"] == "string"
     assert by_key[TrackedChannelColumn.TAG]["max_length"] == 50
     assert option.custom_validator is validate_tracked_channels
+
+
+def test_count_other_games_defaults_to_off_and_needs_a_game() -> None:
+    """Members visibly playing another game don't count unless the guild opts in."""
+    option = ACTIVITY_CONFIG_SCHEMA.get_option(ConfigKey.COUNT_OTHER_GAMES)
+    assert option is not None
+    assert option.option_type == ConfigOptionType.BOOLEAN
+    assert option.default is False
+    assert option.games == frozenset({Game.FOXHOLE, Game.ANVIL})
 
 
 def test_count_muted_defaults_to_on() -> None:
