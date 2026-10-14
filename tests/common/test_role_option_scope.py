@@ -72,6 +72,7 @@ TABLE_ROLE_COLUMNS = [
     (PURGE_CONFIG_SCHEMA, PurgeKey.WAR_PROMOTIONS, "to_role", True),
     (DERIVED_ROLES_CONFIG_SCHEMA, DerivedKey.RULES, "trigger_role", False),
     (DERIVED_ROLES_CONFIG_SCHEMA, DerivedKey.RULES, "target_role", True),
+    (DERIVED_ROLES_CONFIG_SCHEMA, DerivedKey.EXCLUSIVE_GROUPS, "role", True),
     (AUTONAME_CONFIG_SCHEMA, AutonameKey.ROLE_TAGS, "role_id", True),
     (AUTONAME_CONFIG_SCHEMA, AutonameKey.ROLE_PREFIXES, "role_id", True),
 ]

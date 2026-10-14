@@ -5,15 +5,17 @@ from enum import StrEnum
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
 from discord_bot.common.schemas.config_option import ConfigOption
-from discord_bot.derived_roles.validator import validate_rules
+from discord_bot.derived_roles.validator import validate_exclusive_groups, validate_rules
 
 COG_NAME = "derived_roles"
+GROUP_NAME_MAX_LENGTH = 50
 
 
 class ConfigKey(StrEnum):
     """Configuration keys for the derived roles cog."""
 
     RULES = "rules"
+    EXCLUSIVE_GROUPS = "exclusive_groups"
     SYNC_INTERVAL = "sync_interval"
     AUDIT_CHANNEL = "audit_channel"
     AUDIT_APPLIED = "audit_applied"
@@ -74,6 +76,37 @@ DERIVED_ROLES_CONFIG_SCHEMA = CogConfigSchema(
                 },
             ],
             custom_validator=validate_rules,
+            group="Rules",
+        ),
+        ConfigOption(
+            key=ConfigKey.EXCLUSIVE_GROUPS,
+            name="Exclusive groups",
+            description=(
+                "Roles that cannot be held together: give the same group name to every "
+                "role of the group and a member keeps only one of them. Gaining a role "
+                "of a group removes the others of that group. A role granted by a rule "
+                "stays over the others; when several roles are gained at once, or on the "
+                "periodic sync, the one listed first stays."
+            ),
+            option_type=ConfigOptionType.TABLE,
+            default=[],
+            columns=[
+                {
+                    "key": "group",
+                    "name": "Group",
+                    "type": "string",
+                    "required": True,
+                    "max_length": GROUP_NAME_MAX_LENGTH,
+                },
+                {
+                    "key": "role",
+                    "name": "Role",
+                    "type": "role",
+                    "manageable_only": True,
+                    "required": True,
+                },
+            ],
+            custom_validator=validate_exclusive_groups,
             group="Rules",
         ),
         # ===== 2. GENERAL =====

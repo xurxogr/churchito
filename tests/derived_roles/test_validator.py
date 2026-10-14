@@ -3,7 +3,11 @@
 from typing import Any
 
 from discord_bot.derived_roles.engine import RuleType
-from discord_bot.derived_roles.validator import find_rule_conflicts, validate_rules
+from discord_bot.derived_roles.validator import (
+    find_rule_conflicts,
+    validate_exclusive_groups,
+    validate_rules,
+)
 
 COLLIE = 100
 WARDEN = 200
@@ -185,3 +189,42 @@ class TestRobustness:
 
         assert error is not None
         assert f"<@&{COLLIE}>" in error
+
+
+class TestExclusiveGroups:
+    """Validation of the exclusive groups table."""
+
+    def test_valid_groups(self) -> None:
+        """Several groups of two or more roles pass, names matched loosely."""
+        rows = [
+            {"group": "Faction", "role": COLLIE},
+            {"group": "faction ", "role": WARDEN},
+            {"group": "Logi", "role": LOGI_COLLIE},
+            {"group": "Logi", "role": LOGI_WARDEN},
+        ]
+
+        assert validate_exclusive_groups(rows) is None
+        assert validate_exclusive_groups([]) is None
+
+    def test_rejects_blank_name_bad_role_and_role_in_two_groups(self) -> None:
+        """Each broken row is reported with its number."""
+        rows = [
+            {"group": "a", "role": COLLIE},
+            {"group": "a", "role": WARDEN},
+            {"group": "  ", "role": LOGI_COLLIE},
+            {"group": "a", "role": None},
+            {"group": "b", "role": COLLIE},
+        ]
+
+        error = validate_exclusive_groups(rows)
+
+        assert error is not None
+        assert "Row 3: the group name cannot be blank" in error
+        assert "Row 4: invalid role" in error
+        assert f"Row 5: <@&{COLLIE}> is already in group 'a'" in error
+
+    def test_rejects_group_with_a_single_role(self) -> None:
+        """A one-role group excludes nothing."""
+        error = validate_exclusive_groups([{"group": "Solo", "role": COLLIE}])
+
+        assert error == "Group 'Solo' needs at least two roles"

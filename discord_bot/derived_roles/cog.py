@@ -18,13 +18,15 @@ from discord_bot.derived_roles.formatters import format_message
 logger = logging.getLogger(__name__)
 
 ROLE_CHANGE_REASON = "Derived roles"
+# Config keys whose change reconciles every member
+RULE_KEYS = frozenset({ConfigKey.RULES, ConfigKey.EXCLUSIVE_GROUPS})
 
 
 class DerivedRolesCog(commands.Cog):
     """Cog that keeps role dependencies in sync.
 
-    Applies state-based rules (grants, requires, forbids) whenever a
-    member's roles change and through a periodic reconciliation sweep.
+    Applies state-based rules (grants, requires, forbids) and exclusive
+    role groups whenever a member's roles change and through a periodic reconciliation sweep.
     """
 
     def __init__(self, bot: DiscordBot) -> None:
@@ -161,13 +163,19 @@ class DerivedRolesCog(commands.Cog):
             bool: True if any role was changed
         """
         rules = config.get(ConfigKey.RULES) or []
-        if not rules:
+        exclusive_groups = config.get(ConfigKey.EXCLUSIVE_GROUPS) or []
+        if not rules and not exclusive_groups:
             return False
 
         guild = member.guild
         async with self._member_locks.acquire(member.id):
             member_role_ids = {r.id for r in member.roles}
-            to_add, to_remove = compute_role_changes(member_role_ids=member_role_ids, rules=rules)
+            to_add, to_remove = compute_role_changes(
+                member_role_ids=member_role_ids,
+                rules=rules,
+                exclusive_groups=exclusive_groups,
+                gained=None if trigger_gained is None else {r.id for r in trigger_gained},
+            )
 
             if not to_add and not to_remove:
                 return False
@@ -489,8 +497,7 @@ class DerivedRolesCog(commands.Cog):
         if not await self._is_cog_enabled(guild.id):
             return
 
-        rules = config.get(ConfigKey.RULES) or []
-        if not rules:
+        if not config.get(ConfigKey.RULES) and not config.get(ConfigKey.EXCLUSIVE_GROUPS):
             return
 
         corrected = 0
@@ -545,7 +552,7 @@ class DerivedRolesCog(commands.Cog):
         """
         self._config_cache.invalidate(guild.id)
         self._schedule.reset(guild.id)
-        if ConfigKey.RULES in set(keys):
+        if set(keys) & RULE_KEYS:
             logger.info(f"[{guild.name}] Derived roles rules changed, reconciling members")
             self._sync_guild_in_background(guild)
 

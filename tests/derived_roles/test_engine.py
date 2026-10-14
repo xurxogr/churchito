@@ -2,7 +2,12 @@
 
 from typing import Any
 
-from discord_bot.derived_roles.engine import MAX_PASSES, RuleType, compute_role_changes
+from discord_bot.derived_roles.engine import (
+    MAX_PASSES,
+    RuleType,
+    compute_role_changes,
+    parse_groups,
+)
 
 COLLIE = 100
 WARDEN = 200
@@ -204,3 +209,136 @@ class TestRobustness:
         compute_role_changes(member_role_ids=member_role_ids, rules=rules)
 
         assert member_role_ids == {COLLIE}
+
+
+# Eight mutually exclusive roles, listed in this order
+GROUP = [301, 302, 303, 304, 305, 306, 307, 308]
+A, B, E, H = GROUP[0], GROUP[1], GROUP[4], GROUP[7]
+
+
+def _groups(*groups: tuple[str, list[int]]) -> list[dict[str, Any]]:
+    """Build exclusive group rows like the config table stores them."""
+    return [{"group": name, "role": role} for name, roles in groups for role in roles]
+
+
+class TestParseGroups:
+    """Group rows become role lists in listing order."""
+
+    def test_groups_by_trimmed_case_insensitive_name(self) -> None:
+        """Names are matched loosely; bad rows and single-role groups are dropped."""
+        rows = [
+            {"group": "Rank", "role": A},
+            {"group": " rank ", "role": str(B)},
+            {"group": "solo", "role": E},
+            {"group": "", "role": H},
+            {"group": "rank", "role": None},
+            {"group": "rank", "role": A},
+        ]
+
+        assert parse_groups(rows) == [[A, B]]
+
+
+class TestExclusiveGroups:
+    """A member keeps at most one role of each exclusive group."""
+
+    def test_every_pair_of_the_group_excludes_each_other(self) -> None:
+        """Holding any role and gaining any other keeps only the new one."""
+        groups = _groups(("rank", GROUP))
+        for held in GROUP:
+            for new in GROUP:
+                if held == new:
+                    continue
+                to_add, to_remove = compute_role_changes(
+                    member_role_ids={held, new}, rules=[], exclusive_groups=groups, gained={new}
+                )
+                assert (to_add, to_remove) == (set(), {held}), (held, new)
+
+    def test_sync_keeps_the_first_listed(self) -> None:
+        """Without a triggering event the role listed first stays."""
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={H, E, COLLIE},
+            rules=[],
+            exclusive_groups=_groups(("rank", GROUP)),
+        )
+
+        assert to_add == set()
+        assert to_remove == {H}
+
+    def test_several_gained_at_once_keep_the_first_listed(self) -> None:
+        """Two roles of the group given together: the one listed first stays."""
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={A, E, H},
+            rules=[],
+            exclusive_groups=_groups(("rank", GROUP)),
+            gained={E, H},
+        )
+
+        assert to_remove == {A, H}
+
+    def test_role_granted_by_a_rule_stays(self) -> None:
+        """A rule's invariant wins over the role just given, without oscillating."""
+        rules = [_rule(COLLIE, RuleType.IMPLIES, A)]
+
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={COLLIE, A, E},
+            rules=rules,
+            exclusive_groups=_groups(("rank", GROUP)),
+            gained={E},
+        )
+
+        assert to_add == set()
+        assert to_remove == {E}
+
+    def test_rule_granting_a_group_role_replaces_the_held_one(self) -> None:
+        """Gaining a trigger that grants a group role swaps the member's role."""
+        rules = [_rule(COLLIE, RuleType.IMPLIES, E)]
+
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={COLLIE, A},
+            rules=rules,
+            exclusive_groups=_groups(("rank", GROUP)),
+            gained={COLLIE},
+        )
+
+        assert to_add == {E}
+        assert to_remove == {A}
+
+    def test_two_rules_granting_the_same_group_settle(self) -> None:
+        """Contradictory grants end with the first listed and do not loop."""
+        rules = [_rule(COLLIE, RuleType.IMPLIES, A), _rule(WARDEN, RuleType.IMPLIES, E)]
+
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={COLLIE, WARDEN},
+            rules=rules,
+            exclusive_groups=_groups(("rank", GROUP)),
+        )
+
+        assert to_add == {A}
+        assert to_remove == set()
+
+    def test_removed_group_role_cascades_through_requires(self) -> None:
+        """Losing a group role removes what depends on it."""
+        rules = [_rule(A, RuleType.REQUIRES, LOGI_COLLIE)]
+
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={A, LOGI_COLLIE, E},
+            rules=rules,
+            exclusive_groups=_groups(("rank", GROUP)),
+            gained={E},
+        )
+
+        assert to_add == set()
+        assert to_remove == {A, LOGI_COLLIE}
+
+    def test_groups_are_independent(self) -> None:
+        """Each group keeps its own role."""
+        groups = _groups(("rank", [A, B]), ("faction", [COLLIE, WARDEN]))
+
+        to_add, to_remove = compute_role_changes(
+            member_role_ids={A, B, COLLIE, WARDEN},
+            rules=[],
+            exclusive_groups=groups,
+            gained={B, WARDEN},
+        )
+
+        assert to_remove == {A, COLLIE}

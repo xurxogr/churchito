@@ -325,6 +325,10 @@
           "name": "Rules",
           "description": "Rules evaluated on every role change and on periodic sync, always read left to right. Grants: with the trigger role, the target role is added. Is required for: without the trigger role, the target role is removed. Forbids: with the trigger role, the target role is removed. Rules cascade, contradictory or circular sets are rejected on save, and on conflict removal wins."
         },
+        "exclusive_groups": {
+          "name": "Exclusive groups",
+          "description": "Roles that cannot be held together: give the same group name to every role of the group and a member keeps only one of them. Gaining a role of a group removes the others of that group. A role granted by a rule stays over the others; when several roles are gained at once, or on the periodic sync, the one listed first stays."
+        },
         "sync_interval": {
           "name": "Reconciliation interval (minutes)",
           "description": "Periodic sweep that re-applies all rules to all members, repairing any state missed while the bot was offline (0 to disable)"
@@ -369,7 +373,9 @@
       "columns": {
         "trigger_role": "Trigger role",
         "rule_type": "Rule",
-        "target_role": "Target role"
+        "target_role": "Target role",
+        "group": "Group",
+        "role": "Role"
       },
       "choices": {
         "rule_type": {

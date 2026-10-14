@@ -134,7 +134,8 @@ def _find_mutual_incompatibilities(
                 message=(
                     f"Rows {rows[0]} and {rows[1]}: {_role(trigger)} and {_role(target)} "
                     f"forbid each other; a member holding both would lose both. "
-                    f"Define the incompatibility in one direction only"
+                    f"Define the incompatibility in one direction only, or put both "
+                    f"roles in an exclusive group"
                 ),
             )
         )
@@ -271,3 +272,44 @@ def validate_rules(rules: list[dict[str, Any]]) -> str | None:
     if not conflicts:
         return None
     return "; ".join(conflict.message for conflict in conflicts)
+
+
+def validate_exclusive_groups(rows: list[dict[str, Any]]) -> str | None:
+    """Validate the exclusive groups table for use as a config option validator.
+
+    Every row needs a group name, a role belongs to one group at most and a
+    group needs at least two roles to exclude anything.
+
+    Args:
+        rows (list[dict[str, Any]]): Group rows from configuration
+
+    Returns:
+        str | None: Combined error message, or None if the groups are valid
+    """
+    errors: list[str] = []
+    group_of: dict[int, str] = {}
+    sizes: dict[str, int] = {}
+    labels: dict[str, str] = {}
+    for row_num, row in enumerate(rows, start=1):
+        label = str(row.get("group") or "").strip()
+        if not label:
+            errors.append(f"Row {row_num}: the group name cannot be blank")
+            continue
+        try:
+            role = int(row["role"])
+        except KeyError, TypeError, ValueError:
+            errors.append(f"Row {row_num}: invalid role")
+            continue
+        name = label.lower()
+        if role in group_of:
+            errors.append(f"Row {row_num}: {_role(role)} is already in group '{group_of[role]}'")
+            continue
+        group_of[role] = label
+        labels.setdefault(name, label)
+        sizes[name] = sizes.get(name, 0) + 1
+    errors.extend(
+        f"Group '{labels[name]}' needs at least two roles"
+        for name, size in sizes.items()
+        if size < 2
+    )
+    return "; ".join(errors) if errors else None

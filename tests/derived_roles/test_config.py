@@ -25,3 +25,19 @@ class TestRulesTableColumns:
             assert column.get("allow_duplicates") is True, (
                 f"column {column['key']} must allow duplicates"
             )
+
+
+class TestExclusiveGroupsTable:
+    """Each role can sit in one group only, so the editor hides used roles."""
+
+    def test_columns(self) -> None:
+        """A required group name and a required, manageable, non-repeating role."""
+        option = DERIVED_ROLES_CONFIG_SCHEMA.get_option(ConfigKey.EXCLUSIVE_GROUPS)
+        assert option is not None
+        assert option.default == []
+        columns = {column["key"]: column for column in option.columns or []}
+        assert columns["group"]["type"] == "string"
+        assert columns["group"]["required"] is True
+        assert columns["role"]["type"] == "role"
+        assert columns["role"]["manageable_only"] is True
+        assert not columns["role"].get("allow_duplicates")

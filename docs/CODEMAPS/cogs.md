@@ -37,7 +37,10 @@ Panels also managed from web (`web/routers/panels.py`). Audit/DMs: `notification
 
 ## derived_roles/
 Rules table: trigger role → `implies` | `requires` | `incompatible` → target role.
-`engine.compute_role_changes` (pure, cascades ≤ MAX_PASSES=10); `validator.find_rule_conflicts` on save.
+`exclusive_groups` table (group name + role): one role per group kept — granted by a rule > just gained
+(event) > first listed; a role dropped by a group is not re-added in the same evaluation.
+`engine.compute_role_changes` (pure, cascades ≤ MAX_PASSES=10); `validator.find_rule_conflicts` /
+`validate_exclusive_groups` on save.
 on_member_update applies rules; `sync_loop` + `GuildScheduler` reconciles every `sync_interval`; audit channel messages.
 
 ## autoname/

@@ -574,6 +574,58 @@ class TestReconciliation:
         member.edit.assert_not_called()
 
 
+class TestExclusiveGroups:
+    """Members keep one role per exclusive group."""
+
+    GROUPS = [{"group": "faction", "role": COLLIE}, {"group": "faction", "role": WARDEN}]
+
+    async def test_gaining_a_group_role_removes_the_held_one(
+        self,
+        derived_roles_cog: DerivedRolesCog,
+        mock_guild: MagicMock,
+        test_database: DatabaseService,
+    ) -> None:
+        """Groups work on their own, without any rule."""
+        await enable_cog_for_guild(test_database, GUILD_ID)
+        async with test_database.session() as session:
+            success, error = await ConfigService(session).set_value(
+                guild_id=GUILD_ID,
+                cog_name=COG_NAME,
+                key=ConfigKey.EXCLUSIVE_GROUPS,
+                value=self.GROUPS,
+            )
+            assert success, error
+            await session.commit()
+
+        before = make_member(mock_guild, [WARDEN])
+        after = make_member(mock_guild, [WARDEN, COLLIE])
+
+        await derived_roles_cog.on_member_update(before, after)
+
+        assert edited_role_ids(after) == [COLLIE]
+
+    async def test_sync_keeps_the_first_listed(
+        self, derived_roles_cog: DerivedRolesCog, mock_guild: MagicMock
+    ) -> None:
+        """The sweep has no event to go by, so the first listed role stays."""
+        member = make_member(mock_guild, [WARDEN, COLLIE])
+        config = {ConfigKey.RULES: [], ConfigKey.EXCLUSIVE_GROUPS: self.GROUPS}
+
+        assert await derived_roles_cog._apply_rules(member=member, config=config)
+        assert edited_role_ids(member) == [COLLIE]
+
+    async def test_changing_groups_reconciles_members(
+        self, derived_roles_cog: DerivedRolesCog, mock_guild: MagicMock
+    ) -> None:
+        """Saving the groups sweeps the guild like saving the rules."""
+        with patch.object(derived_roles_cog, "_sync_guild_in_background") as sync:
+            await derived_roles_cog.on_config_changed(
+                guild=mock_guild, keys=[ConfigKey.EXCLUSIVE_GROUPS]
+            )
+
+        sync.assert_called_once_with(mock_guild)
+
+
 class TestConfigValidation:
     """Tests for rule validation through the config service."""
 

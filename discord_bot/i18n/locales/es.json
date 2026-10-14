@@ -325,6 +325,10 @@
           "name": "Reglas",
           "description": "Reglas que se evalúan en cada cambio de roles y en la sincronización periódica, y se leen siempre de izquierda a derecha. Concede: con el rol disparador, se añade el rol objetivo. Es requisito para: sin el rol disparador, se quita el rol objetivo. Prohíbe: con el rol disparador, se quita el rol objetivo. Las reglas se encadenan, los conjuntos contradictorios o circulares se rechazan al guardar y, en caso de conflicto, gana la eliminación."
         },
+        "exclusive_groups": {
+          "name": "Grupos exclusivos",
+          "description": "Roles que no se pueden tener a la vez: pon el mismo nombre de grupo a todos los roles del grupo y cada miembro conservará solo uno. Al recibir un rol de un grupo se quitan los demás de ese grupo. Un rol otorgado por una regla se queda por encima de los demás; si se reciben varios a la vez, o en la sincronización periódica, se queda el primero de la lista."
+        },
         "sync_interval": {
           "name": "Intervalo de reconciliación (minutos)",
           "description": "Barrido periódico que vuelve a aplicar todas las reglas a todos los miembros, reparando cualquier estado perdido mientras el bot estaba desconectado (0 para desactivar)"
@@ -369,7 +373,9 @@
       "columns": {
         "trigger_role": "Rol disparador",
         "rule_type": "Regla",
-        "target_role": "Rol objetivo"
+        "target_role": "Rol objetivo",
+        "group": "Grupo",
+        "role": "Rol"
       },
       "choices": {
         "rule_type": {
