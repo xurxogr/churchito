@@ -19,6 +19,7 @@ from discord_bot.web.views.cog_settings import (
     list_sendable_channels,
     list_voice_channels,
     resolve_display_value,
+    resolve_table_refs,
     to_template_value,
     translate_choices,
     translate_columns,
@@ -282,6 +283,43 @@ class TestTranslations:
             key="s", name="s", option_type=ConfigOptionType.STRING, default=""
         )
         assert translate_columns(option=no_columns, columns_translations={}) is None
+
+    def test_translate_columns_translates_choice_labels(self) -> None:
+        """Choice columns take their labels from the cog's choice groups."""
+        columns: list[dict[str, Any]] = [
+            {"key": "mode", "name": "Mode", "type": "choice", "choices": [["Ladder", "ladder"]]}
+        ]
+        opt = ConfigOption(
+            key="t", name="t", option_type=ConfigOptionType.TABLE, default=[], columns=columns
+        )
+
+        result = translate_columns(
+            option=opt,
+            columns_translations={},
+            choices_translations={"mode": {"Ladder": "Escalera"}, "broken": "x"},
+        )
+
+        assert result is not None
+        assert result[0]["choices"] == [["Escalera", "ladder"]]
+        assert columns[0]["choices"] == [["Ladder", "ladder"]]
+
+    def test_resolve_table_refs_offers_the_source_values(self) -> None:
+        """Reference columns list the saved values of their source table once, in order."""
+        columns: list[dict[str, Any]] = [
+            {"key": "tag", "type": "table_ref", "source": {"option": "tags", "column": "tag"}},
+            {"key": "hours", "type": "integer"},
+        ]
+        config = {"tags": [{"tag": "front"}, {"tag": " logi "}, {"tag": ""}, {"tag": "front"}]}
+
+        result = resolve_table_refs(columns=columns, config_values=config)
+
+        assert result is not None
+        assert result[0]["choices"] == [["front", "front"], ["logi", "logi"]]
+        assert result[1] == {"key": "hours", "type": "integer"}
+        empty = resolve_table_refs(columns=columns, config_values={})
+        assert empty is not None
+        assert empty[0]["choices"] == []
+        assert resolve_table_refs(columns=None, config_values=config) is None
 
 
 class TestBuildOptionData:

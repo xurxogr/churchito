@@ -28,6 +28,18 @@ class CogConfigSchema(BaseModel):
     options: list[ConfigOption] = Field(
         default_factory=list, description="List of configurable options"
     )
+    config_validator: Any = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Optional callable (config) -> str | None checking options against each other, "
+            "run on the stored configuration merged with the values being saved"
+        ),
+    )
+    config_validator_keys: frozenset[str] = Field(
+        default_factory=frozenset,
+        description="Options checked by config_validator; saving any of them runs it",
+    )
 
     def get_option(self, key: str) -> ConfigOption | None:
         """Get a configuration option by its key.

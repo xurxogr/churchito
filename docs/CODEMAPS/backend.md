@@ -36,9 +36,12 @@ form str ─► config_forms.convert_form_value (int/JSON/table/embed; ID cols �
             ID_COLUMN_TYPES = role, channel, voice_channel, voice_channel_or_category)
          ─► config_validation.prepare_option_value / validate_option_value
             (channel perms, manageable_only roles, custom_validator)
-         ─► ConfigService.set_value(s) → commit
+         ─► ConfigService.set_value(s): schema.config_validator over stored ∪ new values when a
+            config_validator_keys option is saved (rejects all of them together) → commit
          ─► cog_notifications.notify_cog_config_changed (error ⇒ "Saved, but…")
 ```
+Table `table_ref` columns (`source={option, column}`) render as a select of the source table's values
+(`views/cog_settings.resolve_table_refs`; live refresh in the page via `refreshTableRef`).
 Game: options shown/validated via `schema.options_for_game` (`game_cogs.game_for_schema`); saving the bot
 `game` runs `apply_game_change` (switch off unsupported cogs, notify game-dependent cogs) and the partial
 OOB-swaps the whole sidebar (`views/cog_tabs.build_cog_tabs`, `partials/cog_tab.html`). Cogs the game

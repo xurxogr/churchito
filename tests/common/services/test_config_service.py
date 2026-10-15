@@ -1,5 +1,6 @@
 """Tests for ConfigService."""
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -283,3 +284,74 @@ class TestConfigService:
 
         assert value1 == "guild_111"
         assert value2 == "guild_222"
+
+
+def _no_shared_tag(config: dict[str, Any]) -> str | None:
+    """Cross-option validator: the two tables cannot share a value."""
+    left = {row["v"] for row in config.get("left") or []}
+    shared = left & {row["v"] for row in config.get("right") or []}
+    return f"shared: {sorted(shared)}" if shared else None
+
+
+@pytest.fixture
+def cross_schema_service() -> ConfigSchemaService:
+    """Schema whose two list options are checked against each other.
+
+    Returns:
+        ConfigSchemaService: Schema service
+    """
+    service = ConfigSchemaService()
+    service.register_schema(
+        CogConfigSchema(
+            cog_name="cross",
+            display_name="Cross",
+            config_validator=_no_shared_tag,
+            config_validator_keys=frozenset({"left", "right"}),
+            options=[
+                ConfigOption(key=key, name=key, option_type=ConfigOptionType.TABLE, default=[])
+                for key in ("left", "right")
+            ]
+            + [
+                ConfigOption(
+                    key="free", name="free", option_type=ConfigOptionType.INTEGER, default=0
+                )
+            ],
+        )
+    )
+    return service
+
+
+class TestCrossOptionValidation:
+    """Options that reference each other are validated together against the stored values."""
+
+    async def test_rejects_every_checked_key_and_keeps_the_rest(
+        self, test_session: AsyncSession, cross_schema_service: ConfigSchemaService
+    ) -> None:
+        """The stored value counts: saving a clash rejects the checked keys only."""
+        config_service = ConfigService(test_session, cross_schema_service)
+        await config_service.set_value(1, "cross", "left", [{"v": 1}])
+
+        saved, errors = await config_service.set_values(
+            guild_id=1, cog_name="cross", values={"right": [{"v": 1}], "free": 5}
+        )
+
+        assert saved == ["free"]
+        assert errors == {"right": "shared: [1]"}
+        assert await config_service.get_value(1, "cross", "right") == []
+
+    async def test_accepts_consistent_values_and_skips_unchecked_saves(
+        self, test_session: AsyncSession, cross_schema_service: ConfigSchemaService
+    ) -> None:
+        """Consistent values are saved; keys outside the check never run it."""
+        config_service = ConfigService(test_session, cross_schema_service)
+
+        saved, errors = await config_service.set_values(
+            guild_id=1, cog_name="cross", values={"left": [{"v": 1}], "right": [{"v": 2}]}
+        )
+        with patch.object(
+            config_service, "get_all_config", wraps=config_service.get_all_config
+        ) as spy:
+            await config_service.set_value(1, "cross", "free", 3)
+
+        assert (saved, errors) == (["left", "right"], {})
+        spy.assert_not_called()

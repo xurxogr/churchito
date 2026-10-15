@@ -282,9 +282,13 @@
         "Activity roles": "Roles por actividad"
       },
       "options": {
+        "tags": {
+          "name": "Etiquetas",
+          "description": "Etiquetas bajo las que se cuenta el tiempo en voz (por ejemplo 'frente' y 'logistica'). Los canales y las reglas de rol eligen una de ellas. Acumulativo: el miembro conserva todos los roles de la etiqueta cuyas horas haya alcanzado. Escalera: el miembro conserva solo el rol del escalón más alto alcanzado y los inferiores se quitan."
+        },
         "tracked_channels": {
           "name": "Canales de voz seguidos",
-          "description": "Canales de voz o categorías cuya presencia cuenta, cada uno con una etiqueta (por ejemplo 'frente' y 'logistica'). Una categoría cuenta todos los canales de voz que tenga debajo, también los que se creen después; un canal puesto por separado mantiene su etiqueta por encima de la de su categoría. El tiempo se guarda por etiqueta, así más adelante una regla puede exigir horas de una sola. Los canales que no estén en la lista no cuentan."
+          "description": "Canales de voz o categorías cuya presencia cuenta, cada uno bajo una de las etiquetas. Una categoría cuenta todos los canales de voz que tenga debajo, también los que se creen después. Repite un canal o categoría en otra fila para que cuente bajo varias etiquetas; un canal cuenta también bajo las etiquetas de su categoría. Los canales que no estén en la lista no cuentan."
         },
         "count_muted": {
           "name": "Contar a los silenciados",
@@ -296,7 +300,7 @@
         },
         "role_rules": {
           "name": "Reglas de rol por actividad",
-          "description": "Otorga un rol a quienes alcancen un número de horas de voz en la guerra activa. Deja la etiqueta vacía para contar todos los canales seguidos, o pon una para contar solo los canales con esa etiqueta. Las reglas se comprueban cada 15 minutos."
+          "description": "Otorga un rol a quienes alcancen un número de horas de voz en la guerra activa, contando solo el tiempo bajo la etiqueta de la regla. Cómo se combinan varios roles de una misma etiqueta se configura en la tabla de etiquetas. Las reglas se comprueban cada 15 minutos."
         },
         "role_removal": {
           "name": "Retirar los roles",
@@ -312,7 +316,14 @@
         "channel": "Canal de voz o categoría",
         "tag": "Etiqueta",
         "min_hours": "Horas mínimas",
-        "role": "Rol a otorgar"
+        "role": "Rol a otorgar",
+        "mode": "Roles"
+      },
+      "choices": {
+        "mode": {
+          "Cumulative (keep every role reached)": "Acumulativo (conserva todos los roles alcanzados)",
+          "Ladder (keep only the highest role)": "Escalera (solo el rol más alto)"
+        }
       }
     },
     "derived_roles": {

@@ -53,13 +53,14 @@ ConfigService → guild_configs, guild_cogs_enabled · VerificationService → v
 PurgeService → purge_* · StockpileService → stockpiles · ReactionRolesService → reaction_panels ·
 WarService → wars · ActivityService → war_participants, voice_sessions (`minutes_by_user(war_id, tag?)`).
 
-## Migrations (Alembic, `migrations/versions/`, linear, 26 revisions)
+## Migrations (Alembic, `migrations/versions/`, linear, 27 revisions)
 Applied at bot startup (`bot._create_tables` → `upgrade head`). `migrations/env.py` imports every model.
 Latest:
 ```
 k5l6m7n8o9p0  rework_verification_and_config_indexes
 l6m7n8o9p0q1  drop_redundant_stockpile_indexes
 759fbd11fc4b  add_wars_table
-8a1c2d3e4f5b  add_activity_tables  (head)
+8a1c2d3e4f5b  add_activity_tables
+m7n8o9p0q1r2  define_activity_tags  (head; data: tags in use → tags table, untagged rules → "all")
 ```
 New model ⇒ add import in `migrations/env.py` + new revision with `down_revision` = current head.

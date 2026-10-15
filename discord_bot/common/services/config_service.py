@@ -116,6 +116,9 @@ class ConfigService:
                     continue
             valid[key] = value
 
+        valid, errors = await self._check_across_options(
+            guild_id=guild_id, cog_name=cog_name, valid=valid, errors=errors
+        )
         if not valid:
             return [], errors
 
@@ -140,6 +143,38 @@ class ConfigService:
 
         await self._session.flush()
         return list(valid), errors
+
+    async def _check_across_options(
+        self, *, guild_id: int, cog_name: str, valid: dict[str, Any], errors: dict[str, str]
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Run the schema's cross-option validator over the configuration about to be stored.
+
+        When it fails, every value it covers is rejected with its message, so
+        options that reference each other are never saved half way.
+
+        Args:
+            guild_id (int): Guild ID
+            cog_name (str): Cog name
+            valid (dict[str, Any]): Values that passed their own validation
+            errors (dict[str, str]): Errors found so far
+
+        Returns:
+            tuple[dict[str, Any], dict[str, str]]: Values still valid and the updated errors
+        """
+        schema = self._schema_service.get_schema(cog_name)
+        if schema is None or schema.config_validator is None:
+            return valid, errors
+        checked = [key for key in valid if key in schema.config_validator_keys]
+        if not checked:
+            return valid, errors
+        stored = await self.get_all_config(guild_id, cog_name)
+        error = schema.config_validator({**stored, **valid})
+        if not error:
+            return valid, errors
+        return (
+            {key: value for key, value in valid.items() if key not in checked},
+            {**errors, **dict.fromkeys(checked, error)},
+        )
 
     async def get_all_config(self, guild_id: int, cog_name: str) -> dict[str, Any]:
         """Get all configuration for a cog in a guild.

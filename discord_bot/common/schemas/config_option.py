@@ -62,7 +62,8 @@ class ConfigOption(BaseModel):
         description=(
             "Column definition for TABLE (key, name, type, required, etc.). Types: string, "
             "textarea, integer, boolean, choice, role, channel (text), voice_channel and "
-            "voice_channel_or_category (a voice channel or a whole category); "
+            "voice_channel_or_category (a voice channel or a whole category) and table_ref "
+            "(a value of another table option, given as source={option, column}); "
             "role columns accept ``manageable_only`` with the same meaning as the "
             "option-level flag"
         ),

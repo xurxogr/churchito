@@ -605,6 +605,17 @@
                                         {% endfor %}
                                     </optgroup>
                                 </select>
+                                {% elif col.type == 'table_ref' %}
+                                <select class="select select-sm" data-col="{{ col.key }}" data-source-option="{{ col.source.option }}" data-source-column="{{ col.source.column }}" onfocus="refreshTableRef(this)" onchange="trackTableChange('{{ option.key }}')">
+                                    <option value="">-- Select --</option>
+                                    {% set ref_values = col.choices | map(attribute=1) | list %}
+                                    {% for label, val in col.choices %}
+                                    <option value="{{ val }}" {% if row[col.key] == val %}selected{% endif %}>{{ label }}</option>
+                                    {% endfor %}
+                                    {% if row[col.key] and row[col.key] not in ref_values %}
+                                    <option value="{{ row[col.key] }}" selected>{{ row[col.key] }} (?)</option>
+                                    {% endif %}
+                                </select>
                                 {% elif col.type == 'choice' %}
                                 <select class="select select-sm" data-col="{{ col.key }}" onchange="trackTableChange('{{ option.key }}')">
                                     {% for label, val in col.choices %}
@@ -1296,6 +1307,24 @@ function getUsedRoleIds(optionKey, colKey) {
     return usedIds;
 }
 
+// Options of a table_ref select: the values typed in its source table right now,
+// so a tag added but not saved yet can already be picked
+function refreshTableRef(select) {
+    const sourceOption = select.dataset.sourceOption;
+    const sourceColumn = select.dataset.sourceColumn;
+    if (!document.getElementById('tbody-' + sourceOption)) return;
+    const values = [];
+    getTableData(sourceOption).forEach(row => {
+        const value = String(row[sourceColumn] || '').trim();
+        if (value && !values.includes(value)) values.push(value);
+    });
+    const current = select.value;
+    if (current && !values.includes(current)) values.push(current);
+    select.innerHTML = '<option value="">-- Select --</option>' +
+        values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    select.value = current;
+}
+
 function addTableRow(optionKey) {
     const tbody = document.getElementById('tbody-' + optionKey);
     const columns = window.tableColumns[optionKey] || [];
@@ -1354,6 +1383,16 @@ function addTableRow(optionKey) {
                 voiceChannels.map(c => `<option value="${escapeHtml(c.id)}">🔊 ${escapeHtml(c.name)}${c.category ? ` (${escapeHtml(c.category)})` : ''}</option>`).join('') +
                 '</optgroup>';
             td.appendChild(select);
+        } else if (col.type === 'table_ref') {
+            const select = document.createElement('select');
+            select.className = 'select select-sm';
+            select.setAttribute('data-col', col.key);
+            select.setAttribute('data-source-option', col.source.option);
+            select.setAttribute('data-source-column', col.source.column);
+            select.setAttribute('onfocus', 'refreshTableRef(this)');
+            select.setAttribute('onchange', `trackTableChange('${optionKey}')`);
+            td.appendChild(select);
+            refreshTableRef(select);
         } else if (col.type === 'choice' && col.choices) {
             const select = document.createElement('select');
             select.className = 'select select-sm';

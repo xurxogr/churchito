@@ -1,5 +1,7 @@
 """Tests that the Alembic migrations match the SQLAlchemy models."""
 
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -44,3 +46,50 @@ def test_migrations_downgrade_to_base(alembic_config: Config) -> None:
     command.upgrade(alembic_config, "head")
     command.downgrade(alembic_config, "base")
     command.upgrade(alembic_config, "head")
+
+
+def test_activity_tags_are_defined_from_the_tags_in_use(
+    alembic_config: Config, tmp_path: Path
+) -> None:
+    """Typed tags become cumulative tags and untagged rules count every tracked channel."""
+    command.upgrade(alembic_config, "8a1c2d3e4f5b")
+    channels = [{"channel": 1, "tag": "Front"}, {"channel": 2, "tag": "logi"}]
+    rules = [
+        {"tag": "", "min_hours": 5, "role": 10},
+        {"tag": "front", "min_hours": 2, "role": 11},
+    ]
+    with sqlite3.connect(tmp_path / "migrations.db") as db:
+        for guild_id, key, value in [
+            (1, "tracked_channels", channels),
+            (1, "role_rules", rules),
+            (2, "tags", [{"tag": "kept", "mode": "ladder"}]),
+            (2, "tracked_channels", [{"channel": 3, "tag": "kept"}]),
+        ]:
+            db.execute(
+                "INSERT INTO guild_configs (guild_id, cog_name, key, value, updated_at) "
+                "VALUES (?, 'activity', ?, ?, '2026-10-15')",
+                (guild_id, key, json.dumps(value)),
+            )
+
+    command.upgrade(alembic_config, "head")
+
+    with sqlite3.connect(tmp_path / "migrations.db") as db:
+        stored = {
+            (guild_id, key): json.loads(value)
+            for guild_id, key, value in db.execute(
+                "SELECT guild_id, key, value FROM guild_configs WHERE cog_name = 'activity'"
+            )
+        }
+    assert stored[(1, "tags")] == [
+        {"tag": "front", "mode": "cumulative"},
+        {"tag": "logi", "mode": "cumulative"},
+        {"tag": "all", "mode": "cumulative"},
+    ]
+    assert stored[(1, "tracked_channels")] == [
+        *channels,
+        {"channel": 1, "tag": "all"},
+        {"channel": 2, "tag": "all"},
+    ]
+    assert stored[(1, "role_rules")][0]["tag"] == "all"
+    assert stored[(1, "role_rules")][1] == rules[1]
+    assert stored[(2, "tags")] == [{"tag": "kept", "mode": "ladder"}]

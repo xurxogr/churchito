@@ -17,14 +17,21 @@ LOBBY_ID = 103
 WAR_CATEGORY_ID = 200
 
 CONFIG = {
+    "tags": [
+        {"tag": "Front", "mode": "cumulative"},
+        {"tag": "logi", "mode": "ladder"},
+        {"tag": "war", "mode": "cumulative"},
+    ],
     "tracked_channels": [
         {"channel": FRONT_ID, "tag": " Front "},
         {"channel": str(LOGI_ID), "tag": "logi"},
-        {"channel": None, "tag": "ignored"},
+        {"channel": None, "tag": "front"},
         {"channel": 999, "tag": "  "},
+        {"channel": 998, "tag": "undefined"},
     ],
     "count_muted": False,
 }
+FRONT = frozenset({"front"})
 
 
 def voice_state(
@@ -53,8 +60,8 @@ def voice_state(
 
 
 def test_tracked_tags_normalizes_and_skips_bad_rows() -> None:
-    """Tags are trimmed and lower-cased; rows without channel or tag are dropped."""
-    assert tracking.tracked_tags(CONFIG) == {FRONT_ID: "front", LOGI_ID: "logi"}
+    """Tags are trimmed and lower-cased; rows without channel or a defined tag are dropped."""
+    assert tracking.tracked_tags(CONFIG) == {FRONT_ID: FRONT, LOGI_ID: frozenset({"logi"})}
     assert tracking.tracked_tags({}) == {}
     assert tracking.tracked_tags({"tracked_channels": None}) == {}
 
@@ -83,7 +90,7 @@ def test_placement_in_tracked_channel() -> None:
     placement = tracking.placement_for(
         voice=voice_state(channel_id=FRONT_ID), tags=tags, count_muted=False
     )
-    assert placement == Placement(channel_id=FRONT_ID, channel_name="channel-101", tag="front")
+    assert placement == Placement(channel_id=FRONT_ID, channel_name="channel-101", tags=FRONT)
 
 
 def test_placement_none_outside_tracked_channels() -> None:
@@ -107,7 +114,7 @@ def test_placement_respects_count_muted_option() -> None:
     assert tracking.placement_for(voice=muted, tags=tags, count_muted=False) is None
     counted = tracking.placement_for(voice=muted, tags=tags, count_muted=True)
     assert counted is not None
-    assert counted.tag == "logi"
+    assert counted.tags == {"logi"}
     server_muted = voice_state(channel_id=LOGI_ID, mute=True)
     assert tracking.placement_for(voice=server_muted, tags=tags, count_muted=False) is None
     assert tracking.placement_for(voice=server_muted, tags=tags, count_muted=True) is not None
@@ -131,25 +138,41 @@ def test_is_in_tracked_channel() -> None:
     assert not tracking.is_in_tracked_channel(None, tags)
 
 
-def test_tag_for_channel_through_its_category() -> None:
-    """A channel under a tracked category takes its tag; one listed on its own keeps its own."""
-    tags = {WAR_CATEGORY_ID: "front", LOGI_ID: "logi"}
+def test_repeated_channel_counts_under_every_tag() -> None:
+    """A channel or category listed in several rows collects all its tags."""
+    config = {
+        **CONFIG,
+        "tracked_channels": [
+            {"channel": FRONT_ID, "tag": "front"},
+            {"channel": FRONT_ID, "tag": "war"},
+            {"channel": FRONT_ID, "tag": "FRONT"},
+        ],
+    }
+    assert tracking.tracked_tags(config) == {FRONT_ID: frozenset({"front", "war"})}
+
+
+def test_tags_for_channel_adds_its_category() -> None:
+    """A channel counts under its own tags and its category's, all together."""
+    tags = {WAR_CATEGORY_ID: frozenset({"war"}), LOGI_ID: frozenset({"logi"})}
     in_category = voice_state(channel_id=LOBBY_ID, category_id=WAR_CATEGORY_ID).channel
     listed = voice_state(channel_id=LOGI_ID, category_id=WAR_CATEGORY_ID).channel
     elsewhere = voice_state(channel_id=LOBBY_ID, category_id=999).channel
     no_category = voice_state(channel_id=LOBBY_ID).channel
-    assert tracking.tag_for_channel(channel=in_category, tags=tags) == "front"
-    assert tracking.tag_for_channel(channel=listed, tags=tags) == "logi"
-    assert tracking.tag_for_channel(channel=elsewhere, tags=tags) is None
-    assert tracking.tag_for_channel(channel=no_category, tags=tags) is None
+    assert tracking.tags_for_channel(channel=in_category, tags=tags) == {"war"}
+    assert tracking.tags_for_channel(channel=listed, tags=tags) == {"logi", "war"}
+    assert tracking.tags_for_channel(channel=elsewhere, tags=tags) == frozenset()
+    assert tracking.tags_for_channel(channel=no_category, tags=tags) == frozenset()
 
 
 def test_placement_and_presence_through_a_tracked_category() -> None:
     """A member in any channel of a tracked category counts under that channel."""
-    tags = tracking.tracked_tags({"tracked_channels": [{"channel": WAR_CATEGORY_ID, "tag": "War"}]})
+    config = {**CONFIG, "tracked_channels": [{"channel": WAR_CATEGORY_ID, "tag": "War"}]}
+    tags = tracking.tracked_tags(config)
     voice = voice_state(channel_id=LOBBY_ID, category_id=WAR_CATEGORY_ID)
     placement = tracking.placement_for(voice=voice, tags=tags, count_muted=True)
-    assert placement == Placement(channel_id=LOBBY_ID, channel_name="channel-103", tag="war")
+    assert placement == Placement(
+        channel_id=LOBBY_ID, channel_name="channel-103", tags=frozenset({"war"})
+    )
     assert tracking.is_in_tracked_channel(voice, tags)
     assert not tracking.is_in_tracked_channel(voice_state(channel_id=LOBBY_ID), tags)
 
@@ -213,17 +236,59 @@ def test_placement_skips_members_playing_another_game() -> None:
     )
     assert tracking.placement_for(
         voice=voice, tags=tags, count_muted=True, activities=other, required_game=None
-    ) == Placement(channel_id=FRONT_ID, channel_name="channel-101", tag="front")
+    ) == Placement(channel_id=FRONT_ID, channel_name="channel-101", tags=FRONT)
     assert tracking.is_in_tracked_channel(voice, tags)
 
 
-def test_matches() -> None:
-    """Only an open session on the same channel and tag matches a placement."""
-    open_session = OpenSession(session_id=1, channel_id=FRONT_ID, tag="front")
-    same = Placement(channel_id=FRONT_ID, channel_name="x", tag="front")
-    other = Placement(channel_id=LOGI_ID, channel_name="y", tag="logi")
-    assert tracking.matches(open_session, same)
-    assert not tracking.matches(open_session, other)
-    assert not tracking.matches(open_session, None)
-    assert not tracking.matches(None, same)
-    assert tracking.matches(None, None)
+def _open(tag: str, channel_id: int = FRONT_ID) -> OpenSession:
+    """Open session mock for a tag."""
+    return OpenSession(session_id=hash((tag, channel_id)), channel_id=channel_id, tag=tag)
+
+
+def _placement(*tags: str, channel_id: int = FRONT_ID) -> Placement:
+    """Placement in a channel under the given tags."""
+    return Placement(channel_id=channel_id, channel_name="x", tags=frozenset(tags))
+
+
+def test_session_changes_open_and_close_per_tag() -> None:
+    """Tags still counted stay open; dropped tags close; new tags open."""
+    current = {"front": _open("front"), "war": _open("war")}
+
+    changes = tracking.session_changes(current=current, placement=_placement("front", "logi"))
+
+    assert changes.close == (current["war"],)
+    assert changes.open == {"logi"}
+
+
+def test_session_changes_nothing_when_unchanged() -> None:
+    """Same channel and tags: nothing to do."""
+    current = {"front": _open("front")}
+
+    assert tracking.session_changes(current=current, placement=_placement("front")) == (
+        tracking.SessionChanges(close=(), open=frozenset())
+    )
+    assert tracking.session_changes(current={}, placement=None) == (
+        tracking.SessionChanges(close=(), open=frozenset())
+    )
+
+
+def test_session_changes_moving_channel_reopens_every_tag() -> None:
+    """Another channel with the same tag still restarts the session so it records the channel."""
+    current = {"war": _open("war"), "front": _open("front")}
+
+    changes = tracking.session_changes(
+        current=current, placement=_placement("war", channel_id=LOGI_ID)
+    )
+
+    assert changes.close == (current["front"], current["war"])
+    assert changes.open == {"war"}
+
+
+def test_session_changes_leaving_closes_everything() -> None:
+    """No placement closes every open session."""
+    current = {"front": _open("front"), "war": _open("war")}
+
+    changes = tracking.session_changes(current=current, placement=None)
+
+    assert changes.close == (current["front"], current["war"])
+    assert changes.open == frozenset()

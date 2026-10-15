@@ -56,17 +56,23 @@ Emits WAR_STARTED/WAR_ENDED (`events.py`); announcements via `notifications.py` 
 War status/result derived on the model (pending/active/ended, victory/defeat/unknown).
 
 ## activity/
-Counts voice time per member during the active war in tracked channels (each with a tag).
+Counts voice time per member and tag during the active war. Tags are defined in a `tags` table
+(cumulative | ladder); channels, categories and role rules pick one (`table_ref` column).
 ```
 on_voice_state_update / on_presence_update → tracking.placement_for(voice, tags, count_muted, activities, required_game)
-  → _apply_placement: open/close/move VoiceSession, register WarParticipant
-flush_loop (15 min) → flush_open_sessions → _apply_role_rules (roles.users_reaching → role_sync.grant_role)
+  → _apply_placement: tracking.session_changes → one open VoiceSession per tag, register WarParticipant
+flush_loop (15 min) → flush_open_sessions → _apply_role_rules
+  (per tag: roles.role_targets → role_sync.grant_role, then revoke_role for ladder lower steps)
 WAR_STARTED → take roles back (role_removal=war_start) → _resync_guild
 WAR_ENDED   → close_open_sessions → take back (war_end) else final grant
 ```
 - Deafened never counts; muted counts unless `count_muted=false`; a member visibly playing a game other than
   the guild's counts only with `count_other_games=true` (needs `bot.presences_intent`, else the option is locked)
-- Config: tracked_channels (table voice_channel_or_category+tag; a category covers every voice channel under it, a channel listed alone wins; moving a channel between categories resyncs), count_muted, count_other_games, role_rules (tag?, min_hours, role), role_removal (never|war_end|war_start)
+- Config: tags (tag, mode), tracked_channels (voice_channel_or_category + tag; repeat a row per tag; a channel
+  counts under its own tags plus its category's; moving a channel between categories resyncs), count_muted,
+  count_other_games, role_rules (tag, min_hours, role), role_removal (global: never|war_end|war_start)
+- `validation.validate_tag_references` is the schema's `config_validator`: tags used must be defined; a ladder
+  needs distinct step hours and roles no other tag grants
 - Per-guild `KeyedLocks`; startup `close_stale_sessions` + resync
 
 ## Shared

@@ -6,23 +6,32 @@ by the service; the Discord side lives in ``role_sync``.
 
 from typing import Any, NamedTuple
 
-from discord_bot.activity.config import ConfigKey, RoleRuleColumn
+from discord_bot.activity.enums import ConfigKey, RoleRuleColumn, TagMode
+from discord_bot.activity.tags import normalize_tag, tag_modes
 
 MINUTES_PER_HOUR = 60
 
 
 class RoleRule(NamedTuple):
-    """A rule granting a role at a number of counted minutes, optionally of one tag."""
+    """A rule granting a role at a number of minutes counted under one tag."""
 
-    tag: str | None
+    tag: str
     min_minutes: int
     role_id: int
+
+
+class RoleTargets(NamedTuple):
+    """Who must hold and who must lose each role of one tag."""
+
+    grant: dict[int, frozenset[int]]
+    revoke: dict[int, frozenset[int]]
 
 
 def role_rules(config: dict[str, Any]) -> list[RoleRule]:
     """Rules from the guild configuration, with tags normalized like the tracker does.
 
-    Rows without a role or a positive hour threshold are ignored.
+    Rows without a role, without a positive hour threshold or whose tag is
+    not defined are ignored.
 
     Args:
         config (dict[str, Any]): Cog configuration of the guild
@@ -30,25 +39,51 @@ def role_rules(config: dict[str, Any]) -> list[RoleRule]:
     Returns:
         list[RoleRule]: Rules in table order
     """
+    defined = tag_modes(config)
     rules: list[RoleRule] = []
     for row in config.get(ConfigKey.ROLE_RULES) or []:
         role = row.get(RoleRuleColumn.ROLE)
         hours = row.get(RoleRuleColumn.MIN_HOURS)
-        if not role or not isinstance(hours, int) or hours <= 0:
+        tag = normalize_tag(row.get(RoleRuleColumn.TAG))
+        if not role or not isinstance(hours, int) or hours <= 0 or tag not in defined:
             continue
-        tag = str(row.get(RoleRuleColumn.TAG) or "").strip().lower() or None
         rules.append(RoleRule(tag=tag, min_minutes=hours * MINUTES_PER_HOUR, role_id=int(role)))
     return rules
 
 
-def users_reaching(*, rule: RoleRule, minutes_by_user: dict[int, int]) -> set[int]:
-    """Members whose counted minutes satisfy the rule.
+def role_targets(
+    *, rules: list[RoleRule], mode: TagMode, minutes_by_user: dict[int, int]
+) -> RoleTargets:
+    """Decide who holds each role of one tag.
+
+    Cumulative: every role whose hours a member reached. Ladder: only the
+    role of the highest step reached, and the tag's other roles are taken
+    from that member.
 
     Args:
-        rule (RoleRule): Rule to apply
-        minutes_by_user (dict[int, int]): Minutes already summed for the rule's tag
+        rules (list[RoleRule]): Rules of a single tag
+        mode (TagMode): How the tag's roles combine
+        minutes_by_user (dict[int, int]): Minutes counted under the tag
 
     Returns:
-        set[int]: User IDs at or above the threshold
+        RoleTargets: Members to grant and to revoke, per role
     """
-    return {user_id for user_id, minutes in minutes_by_user.items() if minutes >= rule.min_minutes}
+    grant: dict[int, set[int]] = {rule.role_id: set() for rule in rules}
+    revoke: dict[int, set[int]] = {rule.role_id: set() for rule in rules}
+    steps = sorted(rules, key=lambda rule: rule.min_minutes)
+    for user_id, minutes in minutes_by_user.items():
+        reached = [rule for rule in steps if minutes >= rule.min_minutes]
+        if not reached:
+            continue
+        held = reached if mode == TagMode.CUMULATIVE else reached[-1:]
+        held_roles = {rule.role_id for rule in held}
+        for role_id in held_roles:
+            grant[role_id].add(user_id)
+        if mode == TagMode.LADDER:
+            for rule in steps:
+                if rule.role_id not in held_roles:
+                    revoke[rule.role_id].add(user_id)
+    return RoleTargets(
+        grant={role: frozenset(users) for role, users in grant.items()},
+        revoke={role: frozenset(users) for role, users in revoke.items() if users},
+    )

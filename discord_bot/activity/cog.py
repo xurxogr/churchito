@@ -15,14 +15,11 @@ import discord
 from discord.ext import commands, tasks
 
 from discord_bot.activity import role_sync, roles, tracking
-from discord_bot.activity.config import (
-    ACTIVITY_CONFIG_SCHEMA,
-    COG_NAME,
-    FLUSH_INTERVAL_MINUTES,
-    ConfigKey,
-    RoleRemoval,
-)
+from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, FLUSH_INTERVAL_MINUTES
+from discord_bot.activity.enums import ConfigKey, RoleRemoval
+from discord_bot.activity.roles import RoleTargets
 from discord_bot.activity.service import ActivityService
+from discord_bot.activity.tags import tag_modes
 from discord_bot.activity.tracking import OpenSession, Placement
 from discord_bot.bot import DiscordBot
 from discord_bot.common.enums.event_type import EventType
@@ -37,8 +34,16 @@ logger = logging.getLogger(__name__)
 
 # Config keys whose change re-evaluates who is counting in the guild
 TRACKING_KEYS = frozenset(
-    {ConfigKey.TRACKED_CHANNELS, ConfigKey.COUNT_MUTED, ConfigKey.COUNT_OTHER_GAMES, GAME_KEY}
+    {
+        ConfigKey.TAGS,
+        ConfigKey.TRACKED_CHANNELS,
+        ConfigKey.COUNT_MUTED,
+        ConfigKey.COUNT_OTHER_GAMES,
+        GAME_KEY,
+    }
 )
+# Config keys whose change re-evaluates the activity roles
+ROLE_KEYS = frozenset({ConfigKey.TAGS, ConfigKey.ROLE_RULES})
 
 
 class ActivityCog(commands.Cog):
@@ -56,8 +61,8 @@ class ActivityCog(commands.Cog):
         self._war_ids: dict[int, int] = {}
         # Game each guild plays, dropped whenever its configuration changes
         self._games: dict[int, Game] = {}
-        # Open sessions: {guild_id: {user_id: OpenSession}}
-        self._open: dict[int, dict[int, OpenSession]] = {}
+        # Open sessions: {guild_id: {user_id: {tag: OpenSession}}}
+        self._open: dict[int, dict[int, dict[str, OpenSession]]] = {}
         # One lock per guild so a voice event, a war event and a config
         # change never interleave their open/close pairs
         self._guild_locks = KeyedLocks()
@@ -299,40 +304,52 @@ class ActivityCog(commands.Cog):
         placement: Placement | None,
         participant: bool,
     ) -> None:
-        """Bring the member's open session in line with where they count now.
+        """Bring the member's open sessions, one per tag, in line with where they count now.
 
         Args:
             service (ActivityService): Service bound to the caller's transaction
             guild (discord.Guild): Guild of the member
             war_id (int): Active war
             user_id (int): Member
-            placement (Placement | None): Channel and tag to count under, or None
+            placement (Placement | None): Channel and tags to count under, or None
             participant (bool): Whether the member sits in a tracked channel (muted or not)
         """
         now = datetime.now(UTC)
         if participant:
             await service.register_participant(war_id=war_id, user_id=user_id, now=now)
         open_sessions = self._open.setdefault(guild.id, {})
-        current = open_sessions.get(user_id)
-        if tracking.matches(current, placement):
+        current = open_sessions.get(user_id, {})
+        changes = tracking.session_changes(current=current, placement=placement)
+        if not changes.close and not changes.open:
             return
-        if current is not None:
-            await service.close_session(session_id=current.session_id, ended_at=now)
-            del open_sessions[user_id]
-            logger.debug(f"[{guild.name}] Activity: session closed for {user_id} ({current.tag})")
+        for closing in changes.close:
+            await service.close_session(session_id=closing.session_id, ended_at=now)
+            logger.debug(f"[{guild.name}] Activity: session closed for {user_id} ({closing.tag})")
+        remaining = {
+            tag: open_session
+            for tag, open_session in current.items()
+            if open_session not in changes.close
+        }
+        opened: dict[str, OpenSession] = {}
         if placement is not None:
-            opened = await service.open_session(
-                war_id=war_id,
-                user_id=user_id,
-                tag=placement.tag,
-                channel_id=placement.channel_id,
-                channel_name=placement.channel_name,
-                started_at=now,
-            )
-            open_sessions[user_id] = OpenSession(
-                session_id=opened.id, channel_id=placement.channel_id, tag=placement.tag
-            )
-            logger.debug(f"[{guild.name}] Activity: session opened for {user_id} ({placement.tag})")
+            for tag in sorted(changes.open):
+                row = await service.open_session(
+                    war_id=war_id,
+                    user_id=user_id,
+                    tag=tag,
+                    channel_id=placement.channel_id,
+                    channel_name=placement.channel_name,
+                    started_at=now,
+                )
+                opened[tag] = OpenSession(
+                    session_id=row.id, channel_id=placement.channel_id, tag=tag
+                )
+                logger.debug(f"[{guild.name}] Activity: session opened for {user_id} ({tag})")
+        sessions = {**remaining, **opened}
+        if sessions:
+            open_sessions[user_id] = sessions
+        else:
+            open_sessions.pop(user_id, None)
 
     # ===== GUILD RESYNC =====
 
@@ -358,7 +375,7 @@ class ActivityCog(commands.Cog):
             required_game = await self._required_game(guild_id=guild.id, config=config)
             present: dict[int, tuple[Placement | None, bool]] = {}
             for channel in guild.voice_channels:
-                if tracking.tag_for_channel(channel=channel, tags=tags) is None:
+                if not tracking.tags_for_channel(channel=channel, tags=tags):
                     continue
                 for member in channel.members:
                     if member.bot or member.voice is None:
@@ -394,13 +411,16 @@ class ActivityCog(commands.Cog):
         Args:
             guild (discord.Guild): Guild whose sessions end
         """
-        open_sessions = self._open.pop(guild.id, {})
+        by_member = self._open.pop(guild.id, {})
+        open_sessions = [
+            open_session for sessions in by_member.values() for open_session in sessions.values()
+        ]
         if not open_sessions:
             return
         now = datetime.now(UTC)
         async with self.bot.database.session() as session:
             service = ActivityService(session)
-            for open_session in open_sessions.values():
+            for open_session in open_sessions:
                 await service.close_session(session_id=open_session.session_id, ended_at=now)
             await session.commit()
         logger.info(f"[{guild.name}] Activity: {len(open_sessions)} session(s) closed")
@@ -477,32 +497,66 @@ class ActivityCog(commands.Cog):
     # ===== ACTIVITY ROLES =====
 
     async def _apply_role_rules(self, *, guild: discord.Guild, war_id: int) -> None:
-        """Grant the configured roles to members who reached the hours of each rule.
+        """Grant the roles members reached and, on ladder tags, take back the lower steps.
 
         Args:
             guild (discord.Guild): Guild to evaluate
             war_id (int): War whose minutes count
         """
-        rules = roles.role_rules(await self._get_config(guild.id))
+        config = await self._get_config(guild.id)
+        rules = roles.role_rules(config)
         if not rules:
             return
-        minutes_by_tag: dict[str | None, dict[int, int]] = {}
+        modes = tag_modes(config)
+        targets: list[RoleTargets] = []
         async with self.bot.database.session() as session:
             service = ActivityService(session)
-            for tag in {rule.tag for rule in rules}:
-                minutes_by_tag[tag] = await service.minutes_by_user(war_id=war_id, tag=tag)
-        for rule in rules:
-            role = guild.get_role(rule.role_id)
-            if role is None:
-                logger.warning(f"[{guild.name}] Activity: role {rule.role_id} no longer exists")
-                continue
-            earned = roles.users_reaching(rule=rule, minutes_by_user=minutes_by_tag[rule.tag])
-            report = await role_sync.grant_role(guild=guild, role=role, user_ids=earned)
-            if report.changed or report.failed:
-                logger.info(
-                    f"[{guild.name}] Activity: '{role.name}' granted to {report.granted}, "
-                    f"{report.already} already had it, {report.failed} failed"
+            for tag in sorted({rule.tag for rule in rules}):
+                minutes = await service.minutes_by_user(war_id=war_id, tag=tag)
+                targets.append(
+                    roles.role_targets(
+                        rules=[rule for rule in rules if rule.tag == tag],
+                        mode=modes[tag],
+                        minutes_by_user=minutes,
+                    )
                 )
+        for target in targets:
+            # Grant first so a member climbing a ladder is never left without a role
+            for role_id, user_ids in target.grant.items():
+                await self._grant_rule_role(guild=guild, role_id=role_id, user_ids=user_ids)
+            for role_id, user_ids in target.revoke.items():
+                role = guild.get_role(role_id)
+                if role is None:
+                    continue
+                removed = await role_sync.revoke_role(
+                    guild=guild, role=role, user_ids=set(user_ids)
+                )
+                if removed:
+                    logger.info(
+                        f"[{guild.name}] Activity: '{role.name}' removed from {removed} "
+                        f"member(s) who reached a higher step"
+                    )
+
+    async def _grant_rule_role(
+        self, *, guild: discord.Guild, role_id: int, user_ids: frozenset[int]
+    ) -> None:
+        """Give a rule's role to the members who earned it.
+
+        Args:
+            guild (discord.Guild): Guild of the role
+            role_id (int): Role to grant
+            user_ids (frozenset[int]): Members who earned it
+        """
+        role = guild.get_role(role_id)
+        if role is None:
+            logger.warning(f"[{guild.name}] Activity: role {role_id} no longer exists")
+            return
+        report = await role_sync.grant_role(guild=guild, role=role, user_ids=set(user_ids))
+        if report.changed or report.failed:
+            logger.info(
+                f"[{guild.name}] Activity: '{role.name}' granted to {report.granted}, "
+                f"{report.already} already had it, {report.failed} failed"
+            )
 
     async def _take_roles_back(self, *, guild: discord.Guild, moment: RoleRemoval) -> bool:
         """Remove every rule role from everyone, if the guild chose this moment for it.
@@ -581,7 +635,7 @@ class ActivityCog(commands.Cog):
         self._games.pop(guild.id, None)
         if set(keys) & TRACKING_KEYS:
             await self._resync_guild(guild)
-        if ConfigKey.ROLE_RULES in keys and await self._is_cog_enabled(guild.id):
+        if set(keys) & ROLE_KEYS and await self._is_cog_enabled(guild.id):
             war_id = await self._active_war_id(guild.id)
             if war_id is not None:
                 await self._apply_role_rules(guild=guild, war_id=war_id)

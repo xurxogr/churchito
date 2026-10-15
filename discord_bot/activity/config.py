@@ -1,9 +1,21 @@
-"""Configuration and schema for the activity cog."""
+"""Configuration schema for the activity cog."""
 
-from enum import StrEnum
-from typing import Any
-
+from discord_bot.activity.enums import (
+    ConfigKey,
+    RoleRemoval,
+    RoleRuleColumn,
+    TagColumn,
+    TagMode,
+    TrackedChannelColumn,
+)
 from discord_bot.activity.models import TAG_MAX_LENGTH
+from discord_bot.activity.validation import (
+    CROSS_CHECKED_KEYS,
+    validate_role_rules,
+    validate_tag_references,
+    validate_tags,
+    validate_tracked_channels,
+)
 from discord_bot.common.enums.config_option_type import ConfigOptionType
 from discord_bot.common.enums.game import Game
 from discord_bot.common.schemas.cog_config_schema import CogConfigSchema
@@ -15,87 +27,8 @@ COG_NAME = "activity"
 # for the member to leave, and a crash loses at most this much
 FLUSH_INTERVAL_MINUTES = 15
 
-
-class ConfigKey(StrEnum):
-    """Configuration keys for the activity cog."""
-
-    TRACKED_CHANNELS = "tracked_channels"
-    COUNT_MUTED = "count_muted"
-    COUNT_OTHER_GAMES = "count_other_games"
-    ROLE_RULES = "role_rules"
-    ROLE_REMOVAL = "role_removal"
-
-
-class TrackedChannelColumn(StrEnum):
-    """Column keys of the tracked channels table."""
-
-    CHANNEL = "channel"
-    TAG = "tag"
-
-
-class RoleRuleColumn(StrEnum):
-    """Column keys of the activity role rules table."""
-
-    TAG = "tag"
-    MIN_HOURS = "min_hours"
-    ROLE = "role"
-
-
-class RoleRemoval(StrEnum):
-    """When the roles granted by the rules are taken back."""
-
-    NEVER = "never"
-    WAR_END = "war_end"
-    WAR_START = "war_start"
-
-
-MIN_HOURS_LOWER_BOUND = 1
-
-
-def validate_tracked_channels(value: Any) -> str | None:
-    """Reject a tracked channels table that lists the same channel or category twice.
-
-    Tags are compared case-insensitively and trimmed, so two rows cannot hide
-    the same tag under different spellings either.
-
-    Args:
-        value (Any): Table rows as submitted
-
-    Returns:
-        str | None: Error message, or None when the rows are consistent
-    """
-    seen: set[int] = set()
-    for index, row in enumerate(value, start=1):
-        channel = row.get(TrackedChannelColumn.CHANNEL)
-        tag = str(row.get(TrackedChannelColumn.TAG) or "").strip()
-        if not tag:
-            return f"Row {index}: the tag cannot be blank"
-        if channel in seen:
-            return f"Row {index}: the channel or category is already in the table"
-        seen.add(channel)
-    return None
-
-
-def validate_role_rules(value: Any) -> str | None:
-    """Reject rules without a positive hour threshold or repeated for the same tag and role.
-
-    Args:
-        value (Any): Table rows as submitted
-
-    Returns:
-        str | None: Error message, or None when the rows are consistent
-    """
-    seen: set[tuple[str, Any]] = set()
-    for index, row in enumerate(value, start=1):
-        hours = row.get(RoleRuleColumn.MIN_HOURS)
-        if not isinstance(hours, int) or isinstance(hours, bool) or hours < MIN_HOURS_LOWER_BOUND:
-            return f"Row {index}: the minimum hours must be a whole number of at least 1"
-        tag = str(row.get(RoleRuleColumn.TAG) or "").strip().lower()
-        key = (tag, row.get(RoleRuleColumn.ROLE))
-        if key in seen:
-            return f"Row {index}: there is already a rule for this tag and role"
-        seen.add(key)
-    return None
+# Tag pickers offer the tags defined in the tags table
+TAG_REFERENCE = {"option": ConfigKey.TAGS, "column": TagColumn.TAG}
 
 
 ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
@@ -103,17 +36,53 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
     display_name="Activity",
     description="Count the time members spend in voice channels during the active war",
     icon="🎙️",
+    config_validator=validate_tag_references,
+    config_validator_keys=CROSS_CHECKED_KEYS,
     options=[
         # ===== 1. TRACKING =====
+        ConfigOption(
+            key=ConfigKey.TAGS,
+            name="Tags",
+            description=(
+                "Tags that voice time is counted under (for example 'front' and "
+                "'logistics'). Channels and role rules pick one of these. Cumulative: a "
+                "member keeps every role of the tag whose hours they reached. Ladder: a "
+                "member keeps only the role of the highest step reached and the lower "
+                "ones are removed."
+            ),
+            option_type=ConfigOptionType.TABLE,
+            default=[],
+            columns=[
+                {
+                    "key": TagColumn.TAG,
+                    "name": "Tag",
+                    "type": "string",
+                    "required": True,
+                    "max_length": TAG_MAX_LENGTH,
+                },
+                {
+                    "key": TagColumn.MODE,
+                    "name": "Roles",
+                    "type": "choice",
+                    "required": True,
+                    "choices": [
+                        ["Cumulative (keep every role reached)", TagMode.CUMULATIVE],
+                        ["Ladder (keep only the highest role)", TagMode.LADDER],
+                    ],
+                },
+            ],
+            custom_validator=validate_tags,
+            group="Tracking",
+        ),
         ConfigOption(
             key=ConfigKey.TRACKED_CHANNELS,
             name="Tracked voice channels",
             description=(
-                "Voice channels or categories whose presence counts, each with a tag (for "
-                "example 'front' and 'logistics'). A category counts every voice channel "
-                "under it, including those created later; a channel listed on its own "
-                "keeps its tag over its category's. Time is stored per tag, so later rules "
-                "can require hours of one tag only. Channels not listed do not count."
+                "Voice channels or categories whose presence counts, each under one of "
+                "the tags. A category counts every voice channel under it, including "
+                "those created later. Repeat a channel or category in another row to "
+                "count it under several tags; a channel also counts under its "
+                "category's tags. Channels not listed do not count."
             ),
             option_type=ConfigOptionType.TABLE,
             default=[],
@@ -127,9 +96,9 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
                 {
                     "key": TrackedChannelColumn.TAG,
                     "name": "Tag",
-                    "type": "string",
+                    "type": "table_ref",
+                    "source": TAG_REFERENCE,
                     "required": True,
-                    "max_length": TAG_MAX_LENGTH,
                 },
             ],
             custom_validator=validate_tracked_channels,
@@ -168,9 +137,9 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
             name="Activity role rules",
             description=(
                 "Grant a role to members who reach a number of voice hours in the active "
-                "war. Leave the tag empty to count every tracked channel, or set one to "
-                "count only the channels with that tag. Rules are checked every "
-                f"{FLUSH_INTERVAL_MINUTES} minutes."
+                "war, counting only the time spent under the rule's tag. How several "
+                "roles of one tag combine is set in the tags table. Rules are checked "
+                f"every {FLUSH_INTERVAL_MINUTES} minutes."
             ),
             option_type=ConfigOptionType.TABLE,
             default=[],
@@ -178,9 +147,9 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
                 {
                     "key": RoleRuleColumn.TAG,
                     "name": "Tag",
-                    "type": "string",
-                    "required": False,
-                    "max_length": TAG_MAX_LENGTH,
+                    "type": "table_ref",
+                    "source": TAG_REFERENCE,
+                    "required": True,
                 },
                 {
                     "key": RoleRuleColumn.MIN_HOURS,

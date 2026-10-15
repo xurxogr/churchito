@@ -296,25 +296,69 @@ def translate_choices(
 
 
 def translate_columns(
-    option: ConfigOption, columns_translations: dict[str, Any]
+    option: ConfigOption,
+    columns_translations: dict[str, Any],
+    choices_translations: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
-    """Translate table column names without mutating the schema.
+    """Translate table column names and choice labels without mutating the schema.
 
     Args:
         option (ConfigOption): Option being rendered
         columns_translations (dict[str, Any]): Column key -> translated name
+        choices_translations (dict[str, Any] | None): Cog-wide choice groups (label -> translation)
 
     Returns:
         list[dict[str, Any]] | None: Copied columns with translated names, or None without columns
     """
     if not option.columns:
         return None
-    return [
-        {**col, "name": columns_translations[col["key"]]}
-        if col.get("key") in columns_translations
-        else dict(col)
-        for col in option.columns
-    ]
+    labels: dict[str, str] = {
+        label: text
+        for group in (choices_translations or {}).values()
+        if isinstance(group, dict)
+        for label, text in group.items()
+    }
+    translated: list[dict[str, Any]] = []
+    for col in option.columns:
+        copy = dict(col)
+        if col.get("key") in columns_translations:
+            copy["name"] = columns_translations[col["key"]]
+        if col.get("type") == "choice" and col.get("choices"):
+            copy["choices"] = [[labels.get(label, label), value] for label, value in col["choices"]]
+        translated.append(copy)
+    return translated
+
+
+def resolve_table_refs(
+    columns: list[dict[str, Any]] | None, config_values: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """Fill the choices of ``table_ref`` columns with the saved values of their source table.
+
+    The page refreshes them from the live table while editing; these are the
+    choices the rows are first rendered with.
+
+    Args:
+        columns (list[dict[str, Any]] | None): Columns already copied for rendering
+        config_values (dict[str, Any]): Stored configuration merged with defaults
+
+    Returns:
+        list[dict[str, Any]] | None: Columns with ``choices`` set on the reference ones
+    """
+    if columns is None:
+        return None
+    resolved: list[dict[str, Any]] = []
+    for col in columns:
+        source = col.get("source") if col.get("type") == "table_ref" else None
+        if source is None:
+            resolved.append(col)
+            continue
+        values: list[str] = []
+        for row in config_values.get(source["option"]) or []:
+            value = str(row.get(source["column"]) or "").strip()
+            if value and value not in values:
+                values.append(value)
+        resolved.append({**col, "choices": [[value, value] for value in values]})
+    return resolved
 
 
 def build_option_data(
@@ -359,8 +403,13 @@ def build_option_data(
         "max_value": option.max_value,
         "max_length": option.max_length,
         "placeholders": option.placeholders,
-        "columns": translate_columns(
-            option=option, columns_translations=cog_translations.get("columns", {})
+        "columns": resolve_table_refs(
+            columns=translate_columns(
+                option=option,
+                columns_translations=cog_translations.get("columns", {}),
+                choices_translations=cog_translations.get("choices", {}),
+            ),
+            config_values=config_values,
         ),
         "manageable_only": option.manageable_only,
     }

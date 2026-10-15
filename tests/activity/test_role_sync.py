@@ -8,9 +8,11 @@ import pytest
 from discord_bot.activity.role_sync import (
     ROLE_GRANT_REASON,
     ROLE_REMOVE_REASON,
+    ROLE_STEP_REASON,
     GrantReport,
     grant_role,
     remove_role_from_everyone,
+    revoke_role,
 )
 
 
@@ -84,3 +86,19 @@ async def test_remove_role_from_everyone(guild: MagicMock, role: MagicMock) -> N
 
     assert removed == 1
     ok.remove_roles.assert_awaited_once_with(role, reason=ROLE_REMOVE_REASON)
+
+
+@pytest.mark.asyncio
+async def test_revoke_role_only_from_listed_holders(guild: MagicMock, role: MagicMock) -> None:
+    """Listed members holding the role lose it; the rest and failures are left out."""
+    holder = make_member(1, roles=[role])
+    without = make_member(2)
+    failing = make_member(3, roles=[role])
+    failing.remove_roles = AsyncMock(side_effect=discord.HTTPException(MagicMock(), "nope"))
+    guild.members_by_id = {1: holder, 2: without, 3: failing}
+
+    removed = await revoke_role(guild=guild, role=role, user_ids={1, 2, 3, 4})
+
+    assert removed == 1
+    holder.remove_roles.assert_awaited_once_with(role, reason=ROLE_STEP_REASON)
+    without.remove_roles.assert_not_awaited()

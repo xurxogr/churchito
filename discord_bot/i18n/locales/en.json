@@ -282,9 +282,13 @@
         "Activity roles": "Activity roles"
       },
       "options": {
+        "tags": {
+          "name": "Tags",
+          "description": "Tags that voice time is counted under (for example 'front' and 'logistics'). Channels and role rules pick one of these. Cumulative: a member keeps every role of the tag whose hours they reached. Ladder: a member keeps only the role of the highest step reached and the lower ones are removed."
+        },
         "tracked_channels": {
           "name": "Tracked voice channels",
-          "description": "Voice channels or categories whose presence counts, each with a tag (for example 'front' and 'logistics'). A category counts every voice channel under it, including those created later; a channel listed on its own keeps its tag over its category's. Time is stored per tag, so later rules can require hours of one tag only. Channels not listed do not count."
+          "description": "Voice channels or categories whose presence counts, each under one of the tags. A category counts every voice channel under it, including those created later. Repeat a channel or category in another row to count it under several tags; a channel also counts under its category's tags. Channels not listed do not count."
         },
         "count_muted": {
           "name": "Count muted members",
@@ -296,7 +300,7 @@
         },
         "role_rules": {
           "name": "Activity role rules",
-          "description": "Grant a role to members who reach a number of voice hours in the active war. Leave the tag empty to count every tracked channel, or set one to count only the channels with that tag. Rules are checked every 15 minutes."
+          "description": "Grant a role to members who reach a number of voice hours in the active war, counting only the time spent under the rule's tag. How several roles of one tag combine is set in the tags table. Rules are checked every 15 minutes."
         },
         "role_removal": {
           "name": "Take the roles back",
@@ -312,7 +316,14 @@
         "channel": "Voice channel or category",
         "tag": "Tag",
         "min_hours": "Minimum hours",
-        "role": "Role to grant"
+        "role": "Role to grant",
+        "mode": "Roles"
+      },
+      "choices": {
+        "mode": {
+          "Cumulative (keep every role reached)": "Cumulative (keep every role reached)",
+          "Ladder (keep only the highest role)": "Ladder (keep only the highest role)"
+        }
       }
     },
     "derived_roles": {

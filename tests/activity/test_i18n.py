@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, ConfigKey
+from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME
+from discord_bot.activity.enums import ConfigKey
 from discord_bot.i18n import I18nService
 from discord_bot.i18n.schema_translator import SchemaTranslator
 

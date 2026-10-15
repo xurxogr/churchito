@@ -8,7 +8,9 @@ import discord
 import pytest
 
 from discord_bot.activity.cog import ActivityCog, setup, teardown
-from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, ConfigKey, RoleRemoval
+from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME
+from discord_bot.activity.enums import ConfigKey, RoleRemoval
+from discord_bot.activity.role_sync import ROLE_GRANT_REASON, ROLE_STEP_REASON
 from discord_bot.activity.service import ActivityService
 from discord_bot.activity.tracking import OpenSession
 from discord_bot.common.enums.event_type import EventType
@@ -26,8 +28,13 @@ LOGI_ID = 1002
 LOBBY_ID = 1003
 WAR_CATEGORY_ID = 2001
 ROLE_ID = 501
-RULES = [{"tag": "", "min_hours": 2, "role": ROLE_ID}]
+RULES = [{"tag": "front", "min_hours": 2, "role": ROLE_ID}]
 
+TAGS = [
+    {"tag": "front", "mode": "cumulative"},
+    {"tag": "logi", "mode": "cumulative"},
+    {"tag": "war", "mode": "cumulative"},
+]
 TRACKED = [
     {"channel": FRONT_ID, "tag": "front"},
     {"channel": LOGI_ID, "tag": "logi"},
@@ -35,7 +42,12 @@ TRACKED = [
 
 
 async def set_config(db: DatabaseService, *, enabled: bool = True, **values: Any) -> None:
-    """Enable the cog for the test guild and store the given option values."""
+    """Enable the cog for the test guild and store the given option values.
+
+    The tags the tables reference are defined unless the test sets its own.
+    """
+    if ("tracked_channels" in values or "role_rules" in values) and "tags" not in values:
+        values = {"tags": TAGS, **values}
     async with db.session() as session:
         service = ConfigService(session)
         await service.set_cog_enabled(guild_id=GUILD_ID, cog_name=COG_NAME, enabled=enabled)
@@ -189,7 +201,7 @@ async def test_join_tracked_channel_opens_session_and_registers_participant(
     sessions = await sessions_of(test_database, war_id)
     assert sessions == [{"user_id": USER_ID, "tag": "front", "channel_id": FRONT_ID, "open": True}]
     assert await participants_of(test_database, war_id) == [USER_ID]
-    assert cog._open[GUILD_ID][USER_ID].tag == "front"
+    assert list(cog._open[GUILD_ID][USER_ID]) == ["front"]
 
 
 @pytest.mark.asyncio
@@ -718,7 +730,7 @@ async def test_flush_refreshes_open_sessions_only_for_guilds_with_sessions(
     assert flush.call_args.kwargs["war_id"] == war_id
 
     cog._war_ids[999] = 42
-    cog._open[999] = {USER_ID: OpenSession(session_id=1, channel_id=1, tag="x")}
+    cog._open[999] = {USER_ID: {"x": OpenSession(session_id=1, channel_id=1, tag="x")}}
     with patch(
         "discord_bot.activity.cog.ActivityService.flush_open_sessions",
         AsyncMock(side_effect=RuntimeError("db down")),
@@ -907,7 +919,7 @@ async def test_rule_with_tag_counts_only_that_tag(
     """A tagged rule ignores minutes of other tags; a missing role is skipped."""
     rules = [
         {"tag": "logi", "min_hours": 1, "role": ROLE_ID},
-        {"tag": "", "min_hours": 1, "role": 999},
+        {"tag": "front", "min_hours": 1, "role": 999},
     ]
     await set_config(test_database, tracked_channels=TRACKED, role_rules=rules)
     war_id = await start_war(test_database)
@@ -925,6 +937,140 @@ async def test_rule_with_tag_counts_only_that_tag(
 
     front_only.add_roles.assert_not_awaited()
     logi.add_roles.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ladder_grants_the_top_step_and_takes_the_lower_one(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Soldier at 1 hour, veteran at 2: a member with 2 hours ends up only veteran."""
+    soldier = MagicMock(spec=discord.Role, id=601)
+    soldier.name = "Soldier"
+    veteran = MagicMock(spec=discord.Role, id=602)
+    veteran.name = "Veteran"
+    mock_guild.get_role = MagicMock(
+        side_effect=lambda role_id: {601: soldier, 602: veteran}.get(role_id)
+    )
+    await set_config(
+        test_database,
+        tags=[{"tag": "front", "mode": "ladder"}],
+        tracked_channels=[{"channel": FRONT_ID, "tag": "front"}],
+        role_rules=[
+            {"tag": "front", "min_hours": 1, "role": 601},
+            {"tag": "front", "min_hours": 2, "role": 602},
+        ],
+    )
+    war_id = await start_war(test_database)
+    await add_closed_session(test_database, war_id=war_id, user_id=USER_ID, minutes=150)
+    member = guild_member(mock_guild, USER_ID)
+    member.roles = [soldier]
+    mock_guild.get_member = MagicMock(side_effect=lambda user_id: {USER_ID: member}.get(user_id))
+
+    await cog._apply_role_rules(guild=mock_guild, war_id=war_id)
+
+    member.add_roles.assert_awaited_once_with(veteran, reason=ROLE_GRANT_REASON)
+    member.remove_roles.assert_awaited_once_with(soldier, reason=ROLE_STEP_REASON)
+
+
+@pytest.mark.asyncio
+async def test_ladder_skips_a_deleted_role(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """A step whose role no longer exists is neither granted nor revoked."""
+    mock_guild.get_role = MagicMock(return_value=None)
+    await set_config(
+        test_database,
+        tags=[{"tag": "front", "mode": "ladder"}],
+        tracked_channels=[{"channel": FRONT_ID, "tag": "front"}],
+        role_rules=[
+            {"tag": "front", "min_hours": 1, "role": 601},
+            {"tag": "front", "min_hours": 2, "role": 602},
+        ],
+    )
+    war_id = await start_war(test_database)
+    await add_closed_session(test_database, war_id=war_id, user_id=USER_ID, minutes=150)
+
+    with patch("discord_bot.activity.cog.role_sync.revoke_role", AsyncMock()) as revoke:
+        await cog._apply_role_rules(guild=mock_guild, war_id=war_id)
+
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_channel_and_category_count_under_every_tag(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """A channel repeated with two tags inside a tagged category opens three sessions."""
+    await set_config(
+        test_database,
+        tracked_channels=[
+            {"channel": FRONT_ID, "tag": "front"},
+            {"channel": FRONT_ID, "tag": "logi"},
+            {"channel": WAR_CATEGORY_ID, "tag": "war"},
+        ],
+    )
+    war_id = await start_war(test_database)
+    front = channel_of(mock_guild, FRONT_ID)
+    front.category_id = WAR_CATEGORY_ID
+    member = make_member(mock_guild)
+
+    await cog.on_voice_state_update(member, voice_state(None), voice_state(front))
+
+    assert sorted(row["tag"] for row in await sessions_of(test_database, war_id)) == [
+        "front",
+        "logi",
+        "war",
+    ]
+    assert sorted(cog._open[GUILD_ID][USER_ID]) == ["front", "logi", "war"]
+
+
+@pytest.mark.asyncio
+async def test_moving_keeps_shared_tag_sessions_per_channel(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Moving to another channel closes the old sessions and opens the new channel's tags."""
+    await set_config(
+        test_database,
+        tracked_channels=[
+            {"channel": FRONT_ID, "tag": "front"},
+            {"channel": FRONT_ID, "tag": "war"},
+            {"channel": LOGI_ID, "tag": "war"},
+        ],
+    )
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    front = voice_state(channel_of(mock_guild, FRONT_ID))
+    logi = voice_state(channel_of(mock_guild, LOGI_ID))
+
+    await cog.on_voice_state_update(member, voice_state(None), front)
+    await cog.on_voice_state_update(member, front, logi)
+    await cog.on_voice_state_update(member, logi, voice_state(None))
+
+    sessions = await sessions_of(test_database, war_id)
+    assert sorted((row["tag"], row["channel_id"]) for row in sessions) == [
+        ("front", FRONT_ID),
+        ("war", FRONT_ID),
+        ("war", LOGI_ID),
+    ]
+    assert not any(row["open"] for row in sessions)
+    assert USER_ID not in cog._open[GUILD_ID]
+
+
+@pytest.mark.asyncio
+async def test_unknown_tags_are_rejected_on_save(test_database: DatabaseService) -> None:
+    """The schema checks the tables against each other through the config service."""
+    schema_service = get_config_schema_service()
+    if not schema_service.get_schema(COG_NAME):
+        schema_service.register_schema(ACTIVITY_CONFIG_SCHEMA)
+    async with test_database.session() as session:
+        saved, errors = await ConfigService(session).set_values(
+            guild_id=GUILD_ID,
+            cog_name=COG_NAME,
+            values={"tracked_channels": [{"channel": FRONT_ID, "tag": "nowhere"}]},
+        )
+
+    assert saved == []
+    assert "Tag 'nowhere'" in errors["tracked_channels"]
 
 
 @pytest.mark.asyncio
@@ -1025,7 +1171,7 @@ async def test_take_roles_back_skips_deleted_roles(
     await set_config(
         test_database,
         tracked_channels=TRACKED,
-        role_rules=[{"tag": "", "min_hours": 1, "role": 999}],
+        role_rules=[{"tag": "front", "min_hours": 1, "role": 999}],
         role_removal=RoleRemoval.WAR_END,
     )
     mock_guild.get_role = MagicMock(return_value=None)

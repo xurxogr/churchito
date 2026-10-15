@@ -1,4 +1,4 @@
-"""Pure decisions of the voice tracker: who counts, where, and under which tag.
+"""Pure decisions of the voice tracker: who counts, where, and under which tags.
 
 Everything here is a function of the guild configuration and a Discord
 voice state, with no I/O, so the cog's event handlers stay thin and the
@@ -11,7 +11,8 @@ from typing import Any, NamedTuple
 import discord
 from discord.activity import ActivityTypes
 
-from discord_bot.activity.config import ConfigKey, TrackedChannelColumn
+from discord_bot.activity.enums import ConfigKey, TrackedChannelColumn
+from discord_bot.activity.tags import normalize_tag, tag_modes
 from discord_bot.common.enums.game import Game
 
 
@@ -24,52 +25,59 @@ class OpenSession(NamedTuple):
 
 
 class Placement(NamedTuple):
-    """Where a member currently counts: a tracked channel and its tag."""
+    """Where a member currently counts: a tracked channel and its tags."""
 
     channel_id: int
     channel_name: str
-    tag: str
+    tags: frozenset[str]
 
 
-def tracked_tags(config: dict[str, Any]) -> dict[int, str]:
-    """Map of voice channel or category ID to tag from the guild configuration.
+class SessionChanges(NamedTuple):
+    """Sessions to close and tags to open sessions for, to match a placement."""
 
-    Rows with a missing channel or a blank tag are ignored; tags are trimmed
-    and lower-cased so totals never split over spelling differences.
+    close: tuple[OpenSession, ...]
+    open: frozenset[str]
+
+
+def tracked_tags(config: dict[str, Any]) -> dict[int, frozenset[str]]:
+    """Map of voice channel or category ID to its tags from the guild configuration.
+
+    Only tags defined in the tags table count; rows with a missing channel
+    or an unknown tag are ignored.
 
     Args:
         config (dict[str, Any]): Cog configuration of the guild
 
     Returns:
-        dict[int, str]: Channel or category ID to normalized tag
+        dict[int, frozenset[str]]: Channel or category ID to normalized tags
     """
-    tags: dict[int, str] = {}
+    defined = tag_modes(config)
+    tags: dict[int, frozenset[str]] = {}
     for row in config.get(ConfigKey.TRACKED_CHANNELS) or []:
         channel = row.get(TrackedChannelColumn.CHANNEL)
-        tag = str(row.get(TrackedChannelColumn.TAG) or "").strip().lower()
-        if not channel or not tag:
+        tag = normalize_tag(row.get(TrackedChannelColumn.TAG))
+        if not channel or tag not in defined:
             continue
-        tags[int(channel)] = tag
+        tags[int(channel)] = tags.get(int(channel), frozenset()) | {tag}
     return tags
 
 
-def tag_for_channel(channel: discord.abc.GuildChannel, tags: dict[int, str]) -> str | None:
-    """Tag a voice channel counts under, listed on its own or through its category.
-
-    A channel listed on its own wins over its category, so one channel of a
-    tracked category can carry a different tag.
+def tags_for_channel(
+    *, channel: discord.abc.GuildChannel, tags: dict[int, frozenset[str]]
+) -> frozenset[str]:
+    """Tags a voice channel counts under: its own plus its category's.
 
     Args:
         channel (discord.abc.GuildChannel): Voice channel the member sits in
-        tags (dict[int, str]): Tracked channel or category ID to tag
+        tags (dict[int, frozenset[str]]): Tracked channel or category ID to tags
 
     Returns:
-        str | None: Tag of the channel, or None when it is not tracked
+        frozenset[str]: Tags of the channel, empty when it is not tracked
     """
-    tag = tags.get(channel.id)
-    if tag is not None:
-        return tag
-    return tags.get(channel.category_id) if channel.category_id is not None else None
+    own = tags.get(channel.id, frozenset())
+    if channel.category_id is None:
+        return own
+    return own | tags.get(channel.category_id, frozenset())
 
 
 def is_deafened(voice: discord.VoiceState) -> bool:
@@ -141,7 +149,7 @@ def is_playing_other_game(
 def placement_for(
     *,
     voice: discord.VoiceState | None,
-    tags: dict[int, str],
+    tags: dict[int, frozenset[str]],
     count_muted: bool,
     activities: Sequence[ActivityTypes] = (),
     required_game: Game | None = None,
@@ -150,19 +158,19 @@ def placement_for(
 
     Args:
         voice (discord.VoiceState | None): Current voice state, None when not in voice
-        tags (dict[int, str]): Tracked channel or category ID to tag
+        tags (dict[int, frozenset[str]]): Tracked channel or category ID to tags
         count_muted (bool): Whether members who are muted (but hear) count
         activities (Sequence[ActivityTypes]): Activities of the member
         required_game (Game | None): Guild's game; members visibly playing another one
             don't count. None counts whatever they play
 
     Returns:
-        Placement | None: Channel and tag to count under, or None when nothing counts
+        Placement | None: Channel and tags to count under, or None when nothing counts
     """
     if voice is None or voice.channel is None:
         return None
-    tag = tag_for_channel(channel=voice.channel, tags=tags)
-    if tag is None:
+    channel_tags = tags_for_channel(channel=voice.channel, tags=tags)
+    if not channel_tags:
         return None
     if is_deafened(voice):
         return None
@@ -170,15 +178,19 @@ def placement_for(
         return None
     if is_playing_other_game(activities=activities, required_game=required_game):
         return None
-    return Placement(channel_id=voice.channel.id, channel_name=voice.channel.name, tag=tag)
+    return Placement(
+        channel_id=voice.channel.id, channel_name=voice.channel.name, tags=channel_tags
+    )
 
 
-def is_in_tracked_channel(voice: discord.VoiceState | None, tags: dict[int, str]) -> bool:
+def is_in_tracked_channel(
+    voice: discord.VoiceState | None, tags: dict[int, frozenset[str]]
+) -> bool:
     """Whether the member sits in a tracked channel, muted or not.
 
     Args:
         voice (discord.VoiceState | None): Current voice state, None when not in voice
-        tags (dict[int, str]): Tracked channel or category ID to tag
+        tags (dict[int, frozenset[str]]): Tracked channel or category ID to tags
 
     Returns:
         bool: True when the channel or its category has a tag
@@ -186,20 +198,34 @@ def is_in_tracked_channel(voice: discord.VoiceState | None, tags: dict[int, str]
     return (
         voice is not None
         and voice.channel is not None
-        and tag_for_channel(channel=voice.channel, tags=tags) is not None
+        and bool(tags_for_channel(channel=voice.channel, tags=tags))
     )
 
 
-def matches(open_session: OpenSession | None, placement: Placement | None) -> bool:
-    """Whether the remembered open session already covers the placement.
+def session_changes(
+    *, current: dict[str, OpenSession], placement: Placement | None
+) -> SessionChanges:
+    """What to close and open so the member's sessions match where they count now.
+
+    A session stays open while the member keeps counting under its tag in the
+    same channel; moving channel closes and reopens every tag.
 
     Args:
-        open_session (OpenSession | None): Session kept open for the member
-        placement (Placement | None): Where the member counts now
+        current (dict[str, OpenSession]): Sessions kept open for the member, by tag
+        placement (Placement | None): Where the member counts now, None when nowhere
 
     Returns:
-        bool: True when nothing has to change
+        SessionChanges: Sessions to close and tags to open
     """
-    if open_session is None or placement is None:
-        return open_session is None and placement is None
-    return open_session.channel_id == placement.channel_id and open_session.tag == placement.tag
+    wanted = frozenset() if placement is None else placement.tags
+    kept = {
+        tag
+        for tag, open_session in current.items()
+        if placement is not None
+        and tag in wanted
+        and open_session.channel_id == placement.channel_id
+    }
+    return SessionChanges(
+        close=tuple(current[tag] for tag in sorted(current) if tag not in kept),
+        open=wanted - kept,
+    )

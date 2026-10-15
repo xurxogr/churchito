@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 ROLE_GRANT_REASON = "Activity: reached the required voice hours"
 ROLE_REMOVE_REASON = "Activity: roles taken back"
+ROLE_STEP_REASON = "Activity: reached a higher step of the ladder"
 
 
 class GrantReport(NamedTuple):
@@ -66,6 +67,34 @@ async def grant_role(
             continue
         granted += 1
     return GrantReport(granted=granted, already=already, failed=failed)
+
+
+async def revoke_role(*, guild: discord.Guild, role: discord.Role, user_ids: set[int]) -> int:
+    """Take a role from the listed members who hold it.
+
+    Args:
+        guild (discord.Guild): Guild of the role
+        role (discord.Role): Role to remove
+        user_ids (set[int]): Members who must not hold it
+
+    Returns:
+        int: Number of members the role was removed from
+    """
+    removed = 0
+    for user_id in sorted(user_ids):
+        member = guild.get_member(user_id)
+        if member is None or role not in member.roles:
+            continue
+        try:
+            await member.remove_roles(role, reason=ROLE_STEP_REASON)
+        except discord.HTTPException as e:
+            logger.error(
+                f"[{guild.name}] Activity: cannot remove '{role.name}' from "
+                f"'{member.display_name}': {e}"
+            )
+            continue
+        removed += 1
+    return removed
 
 
 async def remove_role_from_everyone(*, guild: discord.Guild, role: discord.Role) -> int:
