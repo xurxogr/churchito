@@ -14,7 +14,14 @@ from discord_bot.activity.tags import normalize_tag, tag_modes
 MIN_HOURS_LOWER_BOUND = 1
 
 # Options whose saved values must agree with each other
-CROSS_CHECKED_KEYS = frozenset({ConfigKey.TAGS, ConfigKey.TRACKED_CHANNELS, ConfigKey.ROLE_RULES})
+CROSS_CHECKED_KEYS = frozenset(
+    {
+        ConfigKey.TAGS,
+        ConfigKey.TRACKED_CHANNELS,
+        ConfigKey.TRACKED_TEXT_CHANNELS,
+        ConfigKey.ROLE_RULES,
+    }
+)
 
 
 def validate_tags(value: Any) -> str | None:
@@ -40,9 +47,10 @@ def validate_tags(value: Any) -> str | None:
 
 
 def validate_tracked_channels(value: Any) -> str | None:
-    """Reject rows without a tag or giving the same channel or category the same tag twice.
+    """Reject rows without a tag or giving the same channel the same tag twice.
 
-    A channel or category may appear in several rows to count for several tags.
+    Shared by the voice and text tables; a channel (or category) may appear in
+    several rows to count for several tags.
 
     Args:
         value (Any): Table rows as submitted
@@ -57,7 +65,7 @@ def validate_tracked_channels(value: Any) -> str | None:
             return f"Row {index}: choose a tag"
         key = (row.get(TrackedChannelColumn.CHANNEL), tag)
         if key in seen:
-            return f"Row {index}: the channel or category already has the tag '{tag}'"
+            return f"Row {index}: the same channel already has the tag '{tag}'"
         seen.add(key)
     return None
 
@@ -151,11 +159,16 @@ def validate_tag_references(config: dict[str, Any]) -> str | None:
     """
     modes = tag_modes(config)
     known = set(modes)
-    channels = config.get(ConfigKey.TRACKED_CHANNELS) or []
     rules = config.get(ConfigKey.ROLE_RULES) or []
     errors = [
-        f"Tag '{tag}' is used by the tracked channels but not defined in the tags table"
-        for tag in _unknown_tags(rows=channels, column=TrackedChannelColumn.TAG, known=known)
+        f"Tag '{tag}' is used by the {table} but not defined in the tags table"
+        for table, key in (
+            ("tracked voice channels", ConfigKey.TRACKED_CHANNELS),
+            ("tracked text channels", ConfigKey.TRACKED_TEXT_CHANNELS),
+        )
+        for tag in _unknown_tags(
+            rows=config.get(key) or [], column=TrackedChannelColumn.TAG, known=known
+        )
     ]
     errors.extend(
         f"Tag '{tag}' is used by the role rules but not defined in the tags table"

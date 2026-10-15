@@ -61,6 +61,8 @@ Counts voice time per member and tag during the active war. Tags are defined in 
 ```
 on_voice_state_update / on_presence_update → tracking.placement_for(voice, tags, count_muted, activities, required_game)
   → _apply_placement: tracking.session_changes → one open VoiceSession per tag, register WarParticipant
+on_message (tracked_text_channels, threads → parent) → text.tags_due (5-min cooldown per member+tag,
+  skipped while counting the tag in voice) → TextCredit of 5 min, register WarParticipant
 flush_loop (15 min) → flush_open_sessions → _apply_role_rules
   (per tag: roles.role_targets → role_sync.grant_role, then revoke_role for ladder lower steps)
 WAR_STARTED → take roles back (role_removal=war_start) → _resync_guild
@@ -69,7 +71,8 @@ WAR_ENDED   → close_open_sessions → take back (war_end) else final grant
 - Deafened never counts; muted counts unless `count_muted=false`; a member visibly playing a game other than
   the guild's counts only with `count_other_games=true` (needs `bot.presences_intent`, else the option is locked)
 - Config: tags (tag, mode), tracked_channels (voice_channel_or_category + tag; repeat a row per tag; a channel
-  counts under its own tags plus its category's; moving a channel between categories resyncs), count_muted,
+  counts under its own tags plus its category's; moving a channel between categories resyncs),
+  tracked_text_channels (text channel + tag), count_muted,
   count_other_games, role_rules (tag, min_hours, role), role_removal (global: never|war_end|war_start)
 - `validation.validate_tag_references` is the schema's `config_validator`: tags used must be defined; a ladder
   needs distinct step hours and roles no other tag grants

@@ -8,6 +8,7 @@ class ConfigKey(StrEnum):
 
     TAGS = "tags"
     TRACKED_CHANNELS = "tracked_channels"
+    TRACKED_TEXT_CHANNELS = "tracked_text_channels"
     COUNT_MUTED = "count_muted"
     COUNT_OTHER_GAMES = "count_other_games"
     ROLE_RULES = "role_rules"
@@ -31,7 +32,7 @@ class TagMode(StrEnum):
 
 
 class TrackedChannelColumn(StrEnum):
-    """Column keys of the tracked channels table."""
+    """Column keys of the tracked voice and text channels tables."""
 
     CHANNEL = "channel"
     TAG = "tag"

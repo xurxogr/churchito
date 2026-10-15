@@ -39,21 +39,24 @@ class SessionChanges(NamedTuple):
     open: frozenset[str]
 
 
-def tracked_tags(config: dict[str, Any]) -> dict[int, frozenset[str]]:
-    """Map of voice channel or category ID to its tags from the guild configuration.
+def tracked_tags(
+    config: dict[str, Any], key: ConfigKey = ConfigKey.TRACKED_CHANNELS
+) -> dict[int, frozenset[str]]:
+    """Map of channel or category ID to its tags from one of the tracked channel tables.
 
     Only tags defined in the tags table count; rows with a missing channel
     or an unknown tag are ignored.
 
     Args:
         config (dict[str, Any]): Cog configuration of the guild
+        key (ConfigKey): Table to read, the voice channels by default
 
     Returns:
         dict[int, frozenset[str]]: Channel or category ID to normalized tags
     """
     defined = tag_modes(config)
     tags: dict[int, frozenset[str]] = {}
-    for row in config.get(ConfigKey.TRACKED_CHANNELS) or []:
+    for row in config.get(key) or []:
         channel = row.get(TrackedChannelColumn.CHANNEL)
         tag = normalize_tag(row.get(TrackedChannelColumn.TAG))
         if not channel or tag not in defined:

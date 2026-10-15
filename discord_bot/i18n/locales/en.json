@@ -290,6 +290,13 @@
           "name": "Tracked voice channels",
           "description": "Voice channels or categories whose presence counts, each under one of the tags. A category counts every voice channel under it, including those created later. Repeat a channel or category in another row to count it under several tags; a channel also counts under its category's tags. Channels not listed do not count."
         },
+        "tracked_text_channels": {
+          "name": "Tracked text channels",
+          "description": "Text channels where writing counts, each under one of the tags. A message is worth 5 minutes and counts at most once every 5 minutes per member and tag; threads count as their channel. A member already counting in voice under the same tag earns nothing extra. Repeat a channel in another row to count it under several tags.",
+          "columns": {
+            "channel": "Text channel"
+          }
+        },
         "count_muted": {
           "name": "Count muted members",
           "description": "Keep counting a member who is muted (by themselves or by the server) but still hears. When off, the count pauses while they are muted and resumes when they unmute. A deafened member never counts, whatever this option says."

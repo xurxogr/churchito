@@ -26,6 +26,9 @@ COG_NAME = "activity"
 # Open sessions are persisted this often so hours show up without waiting
 # for the member to leave, and a crash loses at most this much
 FLUSH_INTERVAL_MINUTES = 15
+# A message in a tracked text channel is worth this many minutes, and a member
+# earns it at most once per tag in this many minutes
+TEXT_CREDIT_MINUTES = 5
 
 # Tag pickers offer the tags defined in the tags table
 TAG_REFERENCE = {"option": ConfigKey.TAGS, "column": TagColumn.TAG}
@@ -91,6 +94,37 @@ ACTIVITY_CONFIG_SCHEMA = CogConfigSchema(
                     "key": TrackedChannelColumn.CHANNEL,
                     "name": "Voice channel or category",
                     "type": "voice_channel_or_category",
+                    "required": True,
+                },
+                {
+                    "key": TrackedChannelColumn.TAG,
+                    "name": "Tag",
+                    "type": "table_ref",
+                    "source": TAG_REFERENCE,
+                    "required": True,
+                },
+            ],
+            custom_validator=validate_tracked_channels,
+            group="Tracking",
+        ),
+        ConfigOption(
+            key=ConfigKey.TRACKED_TEXT_CHANNELS,
+            name="Tracked text channels",
+            description=(
+                "Text channels where writing counts, each under one of the tags. A "
+                f"message is worth {TEXT_CREDIT_MINUTES} minutes and counts at most once "
+                f"every {TEXT_CREDIT_MINUTES} minutes per member and tag; threads count "
+                "as their channel. A member already counting in voice under the same tag "
+                "earns nothing extra. Repeat a channel in another row to count it under "
+                "several tags."
+            ),
+            option_type=ConfigOptionType.TABLE,
+            default=[],
+            columns=[
+                {
+                    "key": TrackedChannelColumn.CHANNEL,
+                    "name": "Text channel",
+                    "type": "channel",
                     "required": True,
                 },
                 {

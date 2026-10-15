@@ -29,6 +29,7 @@ def test_schema_identity() -> None:
     assert keys == [
         ConfigKey.TAGS,
         ConfigKey.TRACKED_CHANNELS,
+        ConfigKey.TRACKED_TEXT_CHANNELS,
         ConfigKey.COUNT_MUTED,
         ConfigKey.COUNT_OTHER_GAMES,
         ConfigKey.ROLE_RULES,

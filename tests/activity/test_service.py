@@ -256,6 +256,29 @@ class TestTotals:
         assert await service.minutes_by_user(war_id=war_id, tag=LOGI) == {USER: 15}
         assert await service.minutes_by_user(war_id=war_id, tag="unused") == {}
 
+    async def test_text_credits_add_to_voice_minutes(self, test_session: AsyncSession) -> None:
+        """Credits count with the sessions, per tag and only for their war."""
+        war_id = await _war(test_session)
+        other_war = await _war(test_session, guild_id=456)
+        service = ActivityService(test_session)
+        voice = await _open(service, war_id)
+        await service.close_session(session_id=voice, ended_at=T0 + timedelta(minutes=30))
+        for user, tag, war in [
+            (USER, FRONT, war_id),
+            (USER, LOGI, war_id),
+            (OTHER_USER, LOGI, war_id),
+            (USER, FRONT, other_war),
+        ]:
+            credit = await service.add_text_credit(
+                war_id=war, user_id=user, tag=tag, channel_id=9, minutes=5, credited_at=T0
+            )
+            assert credit.minutes == 5
+            assert "minutes=5" in repr(credit)
+
+        assert await service.minutes_by_user(war_id=war_id) == {USER: 40, OTHER_USER: 5}
+        assert await service.minutes_by_user(war_id=war_id, tag=FRONT) == {USER: 35}
+        assert await service.minutes_by_user(war_id=war_id, tag=LOGI) == {USER: 5, OTHER_USER: 5}
+
     async def test_minutes_by_user_empty_war(self, test_session: AsyncSession) -> None:
         """A war without sessions has no totals."""
         war_id = await _war(test_session)

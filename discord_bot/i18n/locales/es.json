@@ -290,6 +290,13 @@
           "name": "Canales de voz seguidos",
           "description": "Canales de voz o categorías cuya presencia cuenta, cada uno bajo una de las etiquetas. Una categoría cuenta todos los canales de voz que tenga debajo, también los que se creen después. Repite un canal o categoría en otra fila para que cuente bajo varias etiquetas; un canal cuenta también bajo las etiquetas de su categoría. Los canales que no estén en la lista no cuentan."
         },
+        "tracked_text_channels": {
+          "name": "Canales de texto seguidos",
+          "description": "Canales de texto donde escribir cuenta, cada uno bajo una de las etiquetas. Un mensaje vale 5 minutos y cuenta como mucho una vez cada 5 minutos por miembro y etiqueta; los hilos cuentan como su canal. Quien ya está contando en voz bajo la misma etiqueta no suma nada extra. Repite un canal en otra fila para que cuente bajo varias etiquetas.",
+          "columns": {
+            "channel": "Canal de texto"
+          }
+        },
         "count_muted": {
           "name": "Contar a los silenciados",
           "description": "Seguir contando a un miembro silenciado (por sí mismo o por el servidor) que sigue escuchando. Si está apagado, el conteo se pausa mientras esté silenciado y se reanuda al quitarse el silencio. Un miembro ensordecido nunca cuenta, diga lo que diga esta opción."

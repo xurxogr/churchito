@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 # Import every mapped model so autogenerate and `alembic check` see the whole
 # schema; a cog model missing here shows up as a bogus "drop table" diff
 # (tests/test_migrations.py guards this)
-from discord_bot.activity.models import VoiceSession, WarParticipant  # noqa: F401
+from discord_bot.activity.models import TextCredit, VoiceSession, WarParticipant  # noqa: F401
 from discord_bot.common.core import AppSettings
 from discord_bot.common.models import Guild, GuildCogEnabled, GuildConfig  # noqa: F401
 from discord_bot.common.models.base import Base

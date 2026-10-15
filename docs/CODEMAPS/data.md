@@ -38,11 +38,14 @@ wars                   id guild_id name number? faction? winner_faction? started
 war_participants       id war_id→wars CASCADE user_id joined_at       UQ(war_id,user_id) IX(war_id)
 voice_sessions         id war_id→wars CASCADE user_id tag(50) channel_id channel_name(100)
                        started_at ended_at? duration_minutes          IX(war_id,user_id) IX(war_id,ended_at)
+text_credits           id war_id→wars CASCADE user_id tag(50) channel_id credited_at minutes
+                                                                      IX(war_id,user_id)
 ```
 
 ## Relationships
 ```
-wars 1─* war_participants      wars 1─* voice_sessions      purge_records 1─* purge_user_results
+wars 1─* war_participants      wars 1─* voice_sessions      wars 1─* text_credits
+purge_records 1─* purge_user_results
 guilds ··· guild_id (logical, no FK) on every other table
 ```
 Active war = `ended_at IS NULL` (one per guild, enforced in `WarService`).
@@ -51,9 +54,10 @@ Open voice session = `ended_at IS NULL`; `duration_minutes` updated by the 15-mi
 ## Services → Tables
 ConfigService → guild_configs, guild_cogs_enabled · VerificationService → verification_requests ·
 PurgeService → purge_* · StockpileService → stockpiles · ReactionRolesService → reaction_panels ·
-WarService → wars · ActivityService → war_participants, voice_sessions (`minutes_by_user(war_id, tag?)`).
+WarService → wars · ActivityService → war_participants, voice_sessions, text_credits
+(`minutes_by_user(war_id, tag?)` = voice + text).
 
-## Migrations (Alembic, `migrations/versions/`, linear, 27 revisions)
+## Migrations (Alembic, `migrations/versions/`, linear, 28 revisions)
 Applied at bot startup (`bot._create_tables` → `upgrade head`). `migrations/env.py` imports every model.
 Latest:
 ```
@@ -61,6 +65,7 @@ k5l6m7n8o9p0  rework_verification_and_config_indexes
 l6m7n8o9p0q1  drop_redundant_stockpile_indexes
 759fbd11fc4b  add_wars_table
 8a1c2d3e4f5b  add_activity_tables
-m7n8o9p0q1r2  define_activity_tags  (head; data: tags in use → tags table, untagged rules → "all")
+m7n8o9p0q1r2  define_activity_tags  (data: tags in use → tags table, untagged rules → "all")
+n8o9p0q1r2s3  add_text_credits_table  (head)
 ```
 New model ⇒ add import in `migrations/env.py` + new revision with `down_revision` = current head.

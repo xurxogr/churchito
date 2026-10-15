@@ -1,8 +1,8 @@
 """Model for war participants.
 
-A participant is a member seen in a tracked voice channel at least once
-during a war, muted or not. The row is created on the first sighting and
-never updated afterwards.
+A participant is a member seen in a tracked voice channel (muted or not),
+or writing in a tracked text channel, at least once during a war. The row
+is created on the first sighting and never updated afterwards.
 """
 
 from datetime import datetime

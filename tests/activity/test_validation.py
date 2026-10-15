@@ -64,7 +64,7 @@ class TestTrackedChannels:
         """The same pair, whatever the spelling, is a mistake."""
         rows = [{"channel": 1, "tag": "front"}, {"channel": 1, "tag": " Front"}]
         assert validate_tracked_channels(rows) == (
-            "Row 2: the channel or category already has the tag 'front'"
+            "Row 2: the same channel already has the tag 'front'"
         )
 
     def test_rejects_missing_tag(self) -> None:
@@ -128,10 +128,12 @@ class TestTagReferences:
         config = {
             "tags": _tags(front="cumulative"),
             "tracked_channels": [{"channel": 1, "tag": "logi"}, {"channel": 2, "tag": "Logi"}],
+            "tracked_text_channels": [{"channel": 3, "tag": "chat"}],
             "role_rules": [{"tag": "war", "min_hours": 1, "role": ROLE_A}],
         }
         assert validate_tag_references(config) == (
-            "Tag 'logi' is used by the tracked channels but not defined in the tags table; "
+            "Tag 'logi' is used by the tracked voice channels but not defined in the tags table; "
+            "Tag 'chat' is used by the tracked text channels but not defined in the tags table; "
             "Tag 'war' is used by the role rules but not defined in the tags table"
         )
 

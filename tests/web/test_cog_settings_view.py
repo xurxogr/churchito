@@ -356,6 +356,26 @@ class TestBuildOptionData:
         assert row["type"] == "channel"
         assert row["manageable_only"] is False
 
+    def test_option_can_rename_a_shared_column(self) -> None:
+        """An option's own column names win over the cog-wide ones for that table only."""
+        opt = ConfigOption(
+            key="text",
+            name="Text",
+            option_type=ConfigOptionType.TABLE,
+            default=[],
+            columns=[{"key": "channel", "name": "Channel"}, {"key": "tag", "name": "Tag"}],
+        )
+        translations = {
+            "columns": {"channel": "Canal de voz", "tag": "Etiqueta"},
+            "options": {"text": {"columns": {"channel": "Canal de texto"}}},
+        }
+
+        row = build_option_data(
+            option=opt, config_values={}, guild=None, cog_translations=translations
+        )
+
+        assert [col["name"] for col in row["columns"]] == ["Canal de texto", "Etiqueta"]
+
     def test_option_row_exposes_manageable_only(self) -> None:
         """The template needs the flag to pick the right role list."""
         opt = ConfigOption(

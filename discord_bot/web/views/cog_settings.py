@@ -406,7 +406,11 @@ def build_option_data(
         "columns": resolve_table_refs(
             columns=translate_columns(
                 option=option,
-                columns_translations=cog_translations.get("columns", {}),
+                # An option may rename a shared column key just for its own table
+                columns_translations={
+                    **cog_translations.get("columns", {}),
+                    **option_translations.get("columns", {}),
+                },
                 choices_translations=cog_translations.get("choices", {}),
             ),
             config_values=config_values,

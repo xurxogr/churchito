@@ -1,11 +1,11 @@
-"""Database access for war participants and voice sessions."""
+"""Database access for war participants, voice sessions and text credits."""
 
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from discord_bot.activity.models import VoiceSession, WarParticipant
+from discord_bot.activity.models import TextCredit, VoiceSession, WarParticipant
 from discord_bot.common.utils.time import ensure_utc
 
 SECONDS_PER_MINUTE = 60
@@ -26,7 +26,7 @@ def _minutes_between(*, start: datetime, end: datetime) -> int:
 
 
 class ActivityService:
-    """Reads and writes participants and sessions; the caller owns the transaction."""
+    """Reads and writes participants, sessions and credits; the caller owns the transaction."""
 
     def __init__(self, session: AsyncSession) -> None:
         """Initialize the service.
@@ -241,22 +241,66 @@ class ActivityService:
         await self.session.flush()
         return len(stale)
 
+    async def add_text_credit(
+        self,
+        *,
+        war_id: int,
+        user_id: int,
+        tag: str,
+        channel_id: int,
+        minutes: int,
+        credited_at: datetime,
+    ) -> TextCredit:
+        """Record the minutes a message in a tracked text channel is worth.
+
+        Args:
+            war_id (int): Active war
+            user_id (int): Member who wrote
+            tag (str): Tag the channel counts under
+            channel_id (int): Text channel (the parent channel for threads)
+            minutes (int): Minutes credited
+            credited_at (datetime): Instant of the message
+
+        Returns:
+            TextCredit: The stored credit
+        """
+        credit = TextCredit(
+            war_id=war_id,
+            user_id=user_id,
+            tag=tag,
+            channel_id=channel_id,
+            minutes=minutes,
+            credited_at=credited_at,
+        )
+        self.session.add(credit)
+        await self.session.flush()
+        return credit
+
     async def minutes_by_user(self, *, war_id: int, tag: str | None = None) -> dict[int, int]:
-        """Total counted minutes per member in a war.
+        """Total counted minutes per member in a war, voice and text together.
 
         Args:
             war_id (int): War
-            tag (str | None): Only sessions of this tag, or every tag
+            tag (str | None): Only minutes of this tag, or every tag
 
         Returns:
-            dict[int, int]: User ID to minutes; members without sessions are absent
+            dict[int, int]: User ID to minutes; members without any are absent
         """
-        query = (
+        voice = (
             select(VoiceSession.user_id, func.sum(VoiceSession.duration_minutes))
             .where(VoiceSession.war_id == war_id)
             .group_by(VoiceSession.user_id)
         )
+        text = (
+            select(TextCredit.user_id, func.sum(TextCredit.minutes))
+            .where(TextCredit.war_id == war_id)
+            .group_by(TextCredit.user_id)
+        )
         if tag is not None:
-            query = query.where(VoiceSession.tag == tag)
-        rows = await self.session.execute(query)
-        return {int(user_id): int(minutes) for user_id, minutes in rows.all()}
+            voice = voice.where(VoiceSession.tag == tag)
+            text = text.where(TextCredit.tag == tag)
+        totals: dict[int, int] = {}
+        for query in (voice, text):
+            for user_id, minutes in (await self.session.execute(query)).all():
+                totals[int(user_id)] = totals.get(int(user_id), 0) + int(minutes)
+        return totals

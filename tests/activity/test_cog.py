@@ -46,7 +46,8 @@ async def set_config(db: DatabaseService, *, enabled: bool = True, **values: Any
 
     The tags the tables reference are defined unless the test sets its own.
     """
-    if ("tracked_channels" in values or "role_rules" in values) and "tags" not in values:
+    tables = {"tracked_channels", "tracked_text_channels", "role_rules"}
+    if tables & values.keys() and "tags" not in values:
         values = {"tags": TAGS, **values}
     async with db.session() as session:
         service = ConfigService(session)
@@ -553,6 +554,129 @@ async def test_resync_skips_members_playing_another_game(
 
     sessions = await sessions_of(test_database, war_id)
     assert [row["user_id"] for row in sessions] == [OTHER_USER_ID]
+
+
+# ===== TEXT CHANNELS =====
+
+CHAT_ID = 3001
+
+
+def text_message(guild: MagicMock, *, user_id: int = USER_ID, channel: Any = None) -> MagicMock:
+    """Message from a member in a tracked text channel of the test guild."""
+    msg = MagicMock(spec=discord.Message)
+    msg.guild = guild
+    msg.author = MagicMock(id=user_id, bot=False)
+    msg.webhook_id = None
+    msg.type = discord.MessageType.default
+    msg.channel = channel or MagicMock(spec=discord.TextChannel, id=CHAT_ID)
+    return msg
+
+
+async def text_minutes(db: DatabaseService, war_id: int, tag: str) -> dict[int, int]:
+    """Minutes per member under a tag, voice and text together."""
+    async with db.session() as session:
+        return await ActivityService(session).minutes_by_user(war_id=war_id, tag=tag)
+
+
+@pytest.mark.asyncio
+async def test_message_earns_minutes_once_per_cooldown(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """The first message pays 5 minutes per tag; a second one right after pays nothing."""
+    await set_config(
+        test_database,
+        tracked_text_channels=[
+            {"channel": CHAT_ID, "tag": "front"},
+            {"channel": CHAT_ID, "tag": "logi"},
+        ],
+    )
+    war_id = await start_war(test_database)
+
+    await cog.on_message(text_message(mock_guild))
+    await cog.on_message(text_message(mock_guild))
+
+    assert await text_minutes(test_database, war_id, "front") == {USER_ID: 5}
+    assert await text_minutes(test_database, war_id, "logi") == {USER_ID: 5}
+    assert await participants_of(test_database, war_id) == [USER_ID]
+
+
+@pytest.mark.asyncio
+async def test_message_pays_again_after_the_cooldown(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Once the cooldown passed the tag pays again; threads count as their channel."""
+    await set_config(test_database, tracked_text_channels=[{"channel": CHAT_ID, "tag": "front"}])
+    war_id = await start_war(test_database)
+    thread = MagicMock(spec=discord.Thread, parent_id=CHAT_ID)
+
+    await cog.on_message(text_message(mock_guild))
+    cog._text_credits[GUILD_ID][USER_ID] = {"front": datetime.now(UTC) - timedelta(minutes=6)}
+    await cog.on_message(text_message(mock_guild, channel=thread))
+
+    assert await text_minutes(test_database, war_id, "front") == {USER_ID: 10}
+
+
+@pytest.mark.asyncio
+async def test_message_earns_nothing_while_counting_in_voice_under_the_tag(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Voice already counts the member under the tag, so writing adds nothing."""
+    await set_config(
+        test_database,
+        tracked_channels=TRACKED,
+        tracked_text_channels=[{"channel": CHAT_ID, "tag": "front"}],
+    )
+    war_id = await start_war(test_database)
+    member = make_member(mock_guild)
+    await cog.on_voice_state_update(
+        member, voice_state(None), voice_state(channel_of(mock_guild, FRONT_ID))
+    )
+
+    with patch.object(ActivityService, "add_text_credit", AsyncMock()) as credit:
+        await cog.on_message(text_message(mock_guild))
+
+    credit.assert_not_awaited()
+    assert war_id
+
+
+@pytest.mark.asyncio
+async def test_messages_ignored_outside_tracked_channels_war_or_cog(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Bots, untracked channels, no war and a disabled cog never credit anything."""
+    bot_message = text_message(mock_guild)
+    bot_message.author.bot = True
+    elsewhere = text_message(mock_guild, channel=MagicMock(spec=discord.TextChannel, id=9))
+    with patch.object(cog, "_credit_message", AsyncMock()) as credit:
+        await set_config(
+            test_database,
+            enabled=False,
+            tracked_text_channels=[{"channel": CHAT_ID, "tag": "front"}],
+        )
+        await cog.on_message(text_message(mock_guild))
+        await set_config(
+            test_database, tracked_text_channels=[{"channel": CHAT_ID, "tag": "front"}]
+        )
+        cog._config_cache.invalidate(GUILD_ID)
+        await cog.on_message(text_message(mock_guild))
+        await start_war(test_database)
+        await cog.on_message(bot_message)
+        await cog.on_message(elsewhere)
+    credit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_war_end_and_guild_remove_forget_text_cooldowns(
+    cog: ActivityCog, mock_guild: MagicMock, test_database: DatabaseService
+) -> None:
+    """Cooldowns belong to the war and the guild."""
+    war_id = await start_war(test_database)
+    cog._text_credits[GUILD_ID] = {USER_ID: {"front": datetime.now(UTC)}}
+    await cog._on_war_ended({"guild_id": GUILD_ID, "war_id": war_id, "name": "War 1"})
+    assert GUILD_ID not in cog._text_credits
+    cog._text_credits[GUILD_ID] = {USER_ID: {"front": datetime.now(UTC)}}
+    await cog.on_guild_remove(mock_guild)
+    assert GUILD_ID not in cog._text_credits
 
 
 # ===== WAR EVENTS =====

@@ -8,14 +8,19 @@ followed through the ``WAR_STARTED`` / ``WAR_ENDED`` events.
 """
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, override
 
 import discord
 from discord.ext import commands, tasks
 
-from discord_bot.activity import role_sync, roles, tracking
-from discord_bot.activity.config import ACTIVITY_CONFIG_SCHEMA, COG_NAME, FLUSH_INTERVAL_MINUTES
+from discord_bot.activity import role_sync, roles, text, tracking
+from discord_bot.activity.config import (
+    ACTIVITY_CONFIG_SCHEMA,
+    COG_NAME,
+    FLUSH_INTERVAL_MINUTES,
+    TEXT_CREDIT_MINUTES,
+)
 from discord_bot.activity.enums import ConfigKey, RoleRemoval
 from discord_bot.activity.roles import RoleTargets
 from discord_bot.activity.service import ActivityService
@@ -61,6 +66,8 @@ class ActivityCog(commands.Cog):
         self._war_ids: dict[int, int] = {}
         # Game each guild plays, dropped whenever its configuration changes
         self._games: dict[int, Game] = {}
+        # Last text credit: {guild_id: {user_id: {tag: when}}}
+        self._text_credits: dict[int, dict[int, dict[str, datetime]]] = {}
         # Open sessions: {guild_id: {user_id: {tag: OpenSession}}}
         self._open: dict[int, dict[int, dict[str, OpenSession]]] = {}
         # One lock per guild so a voice event, a war event and a config
@@ -351,6 +358,84 @@ class ActivityCog(commands.Cog):
         else:
             open_sessions.pop(user_id, None)
 
+    # ===== TEXT EVENTS =====
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Credit minutes to a member who writes in a tracked text channel.
+
+        Args:
+            message (discord.Message): Message received
+        """
+        if not text.counts_as_activity(message) or message.guild is None:
+            return
+        guild = message.guild
+        channel_id = text.tracked_channel_id(message.channel)
+        if channel_id is None or not await self._is_cog_enabled(guild.id):
+            return
+        war_id = await self._active_war_id(guild.id)
+        if war_id is None:
+            return
+        config = await self._get_config(guild.id)
+        channel_tags = tracking.tracked_tags(config, ConfigKey.TRACKED_TEXT_CHANNELS).get(
+            channel_id, frozenset()
+        )
+        if not channel_tags:
+            return
+        await self._credit_message(
+            guild=guild,
+            war_id=war_id,
+            user_id=message.author.id,
+            channel_id=channel_id,
+            channel_tags=channel_tags,
+        )
+
+    async def _credit_message(
+        self,
+        *,
+        guild: discord.Guild,
+        war_id: int,
+        user_id: int,
+        channel_id: int,
+        channel_tags: frozenset[str],
+    ) -> None:
+        """Store the credits a message earns, once per tag and cooldown.
+
+        Args:
+            guild (discord.Guild): Guild of the message
+            war_id (int): Active war
+            user_id (int): Member who wrote
+            channel_id (int): Tracked text channel
+            channel_tags (frozenset[str]): Tags of the channel
+        """
+        now = datetime.now(UTC)
+        async with self._guild_locks.acquire(guild.id):
+            last_credits = self._text_credits.setdefault(guild.id, {}).get(user_id, {})
+            due = text.tags_due(
+                tags=channel_tags,
+                last_credits=last_credits,
+                voice_tags=frozenset(self._open.get(guild.id, {}).get(user_id, {})),
+                now=now,
+                cooldown=timedelta(minutes=TEXT_CREDIT_MINUTES),
+            )
+            if not due:
+                return
+            async with self.bot.database.session() as session:
+                service = ActivityService(session)
+                await service.register_participant(war_id=war_id, user_id=user_id, now=now)
+                for tag in sorted(due):
+                    await service.add_text_credit(
+                        war_id=war_id,
+                        user_id=user_id,
+                        tag=tag,
+                        channel_id=channel_id,
+                        minutes=TEXT_CREDIT_MINUTES,
+                        credited_at=now,
+                    )
+                await session.commit()
+            self._text_credits[guild.id][user_id] = {**last_credits, **dict.fromkeys(due, now)}
+        logger.debug(f"[{guild.name}] Activity: text credit for {user_id} ({sorted(due)})")
+
     # ===== GUILD RESYNC =====
 
     async def _resync_guild(self, guild: discord.Guild) -> None:
@@ -455,6 +540,7 @@ class ActivityCog(commands.Cog):
         async with self._guild_locks.acquire(guild_id):
             self._war_ids.pop(guild_id, None)
             self._open.pop(guild_id, None)
+            self._text_credits.pop(guild_id, None)
             async with self.bot.database.session() as session:
                 closed = await ActivityService(session).close_open_sessions(
                     war_id=war_id, ended_at=datetime.now(UTC)
@@ -611,6 +697,7 @@ class ActivityCog(commands.Cog):
             await self._close_guild_sessions(guild)
         self._war_ids.pop(guild.id, None)
         self._games.pop(guild.id, None)
+        self._text_credits.pop(guild.id, None)
         self._config_cache.invalidate(guild.id)
 
     async def on_cog_toggled(self, guild: discord.Guild, enabled: bool) -> None:
