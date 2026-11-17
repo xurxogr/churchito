@@ -8,6 +8,7 @@ from discord_bot.autoname.service import (
     compute_nickname,
     extract_base_name,
     find_matching_value,
+    strip_variation_selectors,
 )
 
 DEFAULT_FORMAT = "[ABC | {tag}]"
@@ -571,3 +572,62 @@ class TestComputeNickname:
 
         # The generic fallback will clean [Cool], so the result would be:
         assert result == "★[ABC | CAP] Guy"
+
+
+TEXT_VS = "︎"
+EMOJI_VS = "️"
+
+
+class TestStripVariationSelectors:
+    """Tests for strip_variation_selectors."""
+
+    def test_removes_text_and_emoji_selectors(self) -> None:
+        """Both U+FE0E and U+FE0F should be removed."""
+        assert strip_variation_selectors(f"⚔{TEXT_VS}[A] ★{EMOJI_VS}") == "⚔[A] ★"
+
+    def test_plain_text_unchanged(self) -> None:
+        """Text without selectors should be returned as is."""
+        assert strip_variation_selectors("★[ABC | CAP] Xurxo") == "★[ABC | CAP] Xurxo"
+
+
+class TestComputeNicknameVariationSelectors:
+    """Discord drops variation selectors from saved nicks; config values may carry them."""
+
+    def test_prefix_with_selector_matches_stored_nick(self) -> None:
+        """A prefix with U+FE0E must not keep renaming a nick Discord stored without it."""
+        result = compute_nickname(
+            display_name="⚔[ABC | CAP] Juan",
+            current_nick="⚔[ABC | CAP] Juan",
+            member_role_ids=[100],
+            tags_config=[{"role_id": 100, "tag": "CAP"}],
+            prefixes_config=[{"role_id": 100, "prefix": f"⚔{TEXT_VS}"}],
+            tag_format=DEFAULT_FORMAT,
+        )
+
+        assert result is None
+
+    def test_new_nickname_has_no_selectors(self) -> None:
+        """The nickname sent to Discord should not contain variation selectors."""
+        result = compute_nickname(
+            display_name="Juan",
+            current_nick=None,
+            member_role_ids=[100],
+            tags_config=[{"role_id": 100, "tag": f"CAP★{EMOJI_VS}"}],
+            prefixes_config=[{"role_id": 100, "prefix": f"⚔{TEXT_VS}"}],
+            tag_format=f"[ABC{TEXT_VS} | {{tag}}]",
+        )
+
+        assert result == "⚔[ABC | CAP★] Juan"
+
+    def test_prefix_only_with_selector_is_recognised(self) -> None:
+        """A stored prefix-only nick must be recognised as known prefix and left alone."""
+        result = compute_nickname(
+            display_name="⚔ Juan",
+            current_nick="⚔ Juan",
+            member_role_ids=[100],
+            tags_config=[],
+            prefixes_config=[{"role_id": 100, "prefix": f"⚔{TEXT_VS}"}],
+            tag_format=DEFAULT_FORMAT,
+        )
+
+        assert result is None

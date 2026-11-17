@@ -4,6 +4,23 @@ import re
 from functools import lru_cache
 from typing import Any
 
+# Variation selectors (U+FE0E text, U+FE0F emoji) are invisible. Discord drops
+# them when it saves a nickname, so a configured value that carries one would
+# never equal the stored nick and the member would be renamed on every sync.
+_VARIATION_SELECTORS = str.maketrans("", "", "\ufe0e\ufe0f")
+
+
+def strip_variation_selectors(text: str) -> str:
+    """Remove the invisible text/emoji variation selectors from a string.
+
+    Args:
+        text (str): Text that may contain U+FE0E or U+FE0F
+
+    Returns:
+        str: The same text without variation selectors
+    """
+    return text.translate(_VARIATION_SELECTORS)
+
 
 @lru_cache(maxsize=32)
 def build_tag_pattern(tag_format: str) -> re.Pattern[str]:
@@ -184,8 +201,15 @@ def compute_nickname(
     Returns:
         str | None: New nickname or None if no change needed
     """
+    # Config values are sanitized because Discord never stores variation selectors
+    tag_format = strip_variation_selectors(tag_format)
+
     # Extract known prefixes from config
-    known_prefixes = [cfg.get("prefix", "") for cfg in prefixes_config if cfg.get("prefix")]
+    known_prefixes = [
+        strip_variation_selectors(str(cfg["prefix"]))
+        for cfg in prefixes_config
+        if cfg.get("prefix")
+    ]
 
     # Extract base name using configured format and known prefixes
     base_name = extract_base_name(
@@ -208,7 +232,10 @@ def compute_nickname(
 
     # Build new nickname
     new_nickname = build_nickname(
-        base_name=base_name, tag=tag or "", prefix=prefix or "", tag_format=tag_format
+        base_name=base_name,
+        tag=strip_variation_selectors(tag or ""),
+        prefix=strip_variation_selectors(prefix or ""),
+        tag_format=tag_format,
     )
 
     # Check if there's a change
