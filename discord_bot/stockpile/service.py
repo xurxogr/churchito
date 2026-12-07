@@ -2,9 +2,10 @@
 
 import logging
 from collections.abc import Sequence
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from discord_bot.stockpile.models import Stockpile, roles_can_view
@@ -450,3 +451,37 @@ class StockpileService:
             f"{stockpile.hex_key}/{stockpile.city} (ID: {stockpile_id})"
         )
         return True
+
+    async def count_for_guild(self, guild_id: int) -> int:
+        """Count the stockpiles of a guild.
+
+        Args:
+            guild_id (int): Guild ID
+
+        Returns:
+            int: Number of stockpiles
+        """
+        result = await self._session.execute(
+            select(func.count()).select_from(Stockpile).where(Stockpile.guild_id == guild_id)
+        )
+        return result.scalar_one()
+
+    async def delete_all_for_guild(self, guild_id: int, guild_name: str) -> int:
+        """Delete every stockpile of a guild.
+
+        Args:
+            guild_id (int): Guild ID
+            guild_name (str): Guild name for logging
+
+        Returns:
+            int: Number of stockpiles deleted
+        """
+        # A bulk DELETE returns a cursor result, which carries the row count
+        result = cast(
+            CursorResult[Any],
+            await self._session.execute(delete(Stockpile).where(Stockpile.guild_id == guild_id)),
+        )
+        await self._session.flush()
+        deleted = result.rowcount or 0
+        logger.info(f"[{guild_name}] All stockpiles deleted ({deleted})")
+        return deleted

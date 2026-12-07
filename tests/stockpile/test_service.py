@@ -664,6 +664,53 @@ class TestStockpileService:
         result = await service.delete(99999, "Test Guild")
         assert result is False
 
+    async def _create_named(self, service: StockpileService, guild_id: int, name: str) -> None:
+        """Create a stockpile with fixed location and code.
+
+        Args:
+            service (StockpileService): Service bound to the test session
+            guild_id (int): Guild owning the stockpile
+            name (str): Stockpile name
+        """
+        await service.create(
+            guild_id=guild_id,
+            hex_key="AcrithiaHex",
+            city="Patridia",
+            name=name,
+            code="123456",
+            view_roles=[],
+            created_by=456,
+            guild_name="Test Guild",
+        )
+
+    async def test_count_for_guild(self, test_session: AsyncSession) -> None:
+        """Test counting only counts the stockpiles of the given guild."""
+        service = StockpileService(test_session)
+        await self._create_named(service=service, guild_id=123, name="A")
+        await self._create_named(service=service, guild_id=123, name="B")
+        await self._create_named(service=service, guild_id=999, name="Other")
+
+        assert await service.count_for_guild(123) == 2
+        assert await service.count_for_guild(555) == 0
+
+    async def test_delete_all_for_guild(self, test_session: AsyncSession) -> None:
+        """Test deleting every stockpile of a guild leaves other guilds untouched."""
+        service = StockpileService(test_session)
+        await self._create_named(service=service, guild_id=123, name="A")
+        await self._create_named(service=service, guild_id=123, name="B")
+        await self._create_named(service=service, guild_id=999, name="Other")
+
+        deleted = await service.delete_all_for_guild(guild_id=123, guild_name="Test Guild")
+
+        assert deleted == 2
+        assert await service.count_for_guild(123) == 0
+        assert await service.count_for_guild(999) == 1
+
+    async def test_delete_all_for_guild_when_empty(self, test_session: AsyncSession) -> None:
+        """Test deleting from a guild without stockpiles reports zero."""
+        service = StockpileService(test_session)
+        assert await service.delete_all_for_guild(guild_id=123, guild_name="Test Guild") == 0
+
 
 class TestStockpileModel:
     """Tests for Stockpile model methods."""

@@ -135,6 +135,33 @@ class TestStockpileConfigSchema:
         assert set(item.placeholders) == {"name", "code", "hex", "city"}
         assert item.group == "Show Command"
 
+    def test_clear_command_options(self) -> None:
+        """Test the clear command: nobody may run it by default and its texts have defaults."""
+        options = {opt.key: opt for opt in STOCKPILE_CONFIG_SCHEMA.options}
+
+        assert options[ConfigKey.CLEAR_COMMAND_NAME].default == "stockpile_clear"
+        assert options[ConfigKey.CLEAR_ROLES].option_type == ConfigOptionType.ROLE_LIST
+        assert options[ConfigKey.CLEAR_ROLES].default == []
+
+        for key in (
+            ConfigKey.CLEAR_CONFIRM_TEXT,
+            ConfigKey.CLEAR_CONFIRM_BUTTON_TEXT,
+            ConfigKey.CLEAR_CANCEL_BUTTON_TEXT,
+            ConfigKey.CLEAR_SUCCESS_TEXT,
+            ConfigKey.CLEAR_CANCELLED_TEXT,
+            ConfigKey.CLEAR_EMPTY_TEXT,
+            ConfigKey.CLEAR_NOTIFICATION_TEXT,
+        ):
+            assert options[key].default, f"No default for: {key}"
+            assert options[key].group == "Clear Command"
+
+        assert options[ConfigKey.CLEAR_CONFIRM_TEXT].placeholders == ["count"]
+        assert set(options[ConfigKey.CLEAR_NOTIFICATION_TEXT].placeholders or []) == {
+            "count",
+            "cleared_by",
+            "cleared_by_mention",
+        }
+
     def test_all_options_have_group(self) -> None:
         """Test all options have a group assigned."""
         for opt in STOCKPILE_CONFIG_SCHEMA.options:
@@ -150,6 +177,7 @@ class TestStockpileConfigSchema:
             "Show Command",
             "Delete Command",
             "Edit Command",
+            "Clear Command",
             "Pinned Message",
             "Error Messages",
         }

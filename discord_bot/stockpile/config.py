@@ -67,6 +67,16 @@ STOCKPILE_CONFIG_SCHEMA = CogConfigSchema(
             custom_validator=validate_command_name,
             group="General",
         ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_COMMAND_NAME,
+            name="Clear command name",
+            description="Name for the command that deletes every stockpile (without slash)",
+            option_type=ConfigOptionType.STRING,
+            default="stockpile_clear",
+            max_length=32,
+            custom_validator=validate_command_name,
+            group="General",
+        ),
         # ===== 2. PERMISSIONS =====
         ConfigOption(
             key=ConfigKey.ADD_ROLES,
@@ -88,6 +98,17 @@ STOCKPILE_CONFIG_SCHEMA = CogConfigSchema(
             key=ConfigKey.EDIT_ROLES,
             name="Roles that can edit stockpiles",
             description="Only users with these roles can edit a stockpile's code",
+            option_type=ConfigOptionType.ROLE_LIST,
+            default=[],
+            group="Permissions",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_ROLES,
+            name="Roles that can delete all stockpiles",
+            description=(
+                "Only users with these roles can delete every stockpile at once. "
+                "Leave empty so nobody can."
+            ),
             option_type=ConfigOptionType.ROLE_LIST,
             default=[],
             group="Permissions",
@@ -361,6 +382,84 @@ STOCKPILE_CONFIG_SCHEMA = CogConfigSchema(
                 "edited_by_mention",
             ],
             group="Edit Command",
+        ),
+        # ===== 5c. CLEAR COMMAND =====
+        ConfigOption(
+            key=ConfigKey.CLEAR_CONFIRM_TEXT,
+            name="Confirmation question",
+            description=(
+                "Ephemeral question shown with the confirm and cancel buttons "
+                "before every stockpile is deleted."
+            ),
+            option_type=ConfigOptionType.STRING,
+            default="This will delete **all {count} stockpiles**. This cannot be undone. Continue?",
+            max_length=200,
+            placeholders=["count"],
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_CONFIRM_BUTTON_TEXT,
+            name="Confirm button",
+            description="Label of the button that deletes every stockpile",
+            option_type=ConfigOptionType.STRING,
+            default="Delete all",
+            max_length=80,
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_CANCEL_BUTTON_TEXT,
+            name="Cancel button",
+            description="Label of the button that cancels the deletion",
+            option_type=ConfigOptionType.STRING,
+            default="Cancel",
+            max_length=80,
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_SUCCESS_TEXT,
+            name="Response to user",
+            description="Ephemeral message shown to the user after every stockpile is deleted.",
+            option_type=ConfigOptionType.STRING,
+            default="Deleted **{count}** stockpiles.",
+            max_length=200,
+            placeholders=["count"],
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_CANCELLED_TEXT,
+            name="Cancelled",
+            description="Ephemeral message shown when the user cancels or does not answer in time",
+            option_type=ConfigOptionType.STRING,
+            default="Cancelled. No stockpile was deleted.",
+            max_length=200,
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_EMPTY_TEXT,
+            name="Nothing to delete",
+            description="Ephemeral message shown when the guild has no stockpiles",
+            option_type=ConfigOptionType.STRING,
+            default="There are no stockpiles to delete.",
+            max_length=200,
+            group="Clear Command",
+        ),
+        ConfigOption(
+            key=ConfigKey.CLEAR_NOTIFICATION_TEXT,
+            name="Channel notification",
+            description=(
+                "Embed sent to the channel when every stockpile is deleted. Leave empty to disable."
+            ),
+            option_type=ConfigOptionType.EMBED,
+            default={
+                "sections": [
+                    {
+                        "type": "text",
+                        "content": "🗑️ All {count} stockpiles deleted by {cleared_by_mention}",
+                    }
+                ],
+            },
+            placeholders=["count", "cleared_by", "cleared_by_mention"],
+            group="Clear Command",
         ),
         # ===== 6. PINNED MESSAGE =====
         ConfigOption(

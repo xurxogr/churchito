@@ -2685,7 +2685,7 @@ class TestRegisterGuildCommands:
         await stockpile_cog._register_guild_commands(mock_guild)
 
         assert guild_id in stockpile_cog._registered_commands
-        assert stockpile_cog.bot.tree.add_command.call_count == 4
+        assert stockpile_cog.bot.tree.add_command.call_count == 5
 
 
 class TestRegisterCommand:
@@ -2806,7 +2806,7 @@ class TestRegisterCommandInvalidName:
         mock_guild: MagicMock,
         test_database: DatabaseService,
     ) -> None:
-        """All four commands are registered even if one configured name is invalid."""
+        """All the commands are registered even if one configured name is invalid."""
         async with test_database.session() as session:
             config_service = ConfigService(session)
             await config_service.set_cog_enabled(
@@ -2827,8 +2827,9 @@ class TestRegisterCommandInvalidName:
             "show": "ver_stockpile",
             "delete": "stockpile_delete",
             "edit": "stockpile_edit",
+            "clear": "stockpile_clear",
         }
-        assert stockpile_cog.bot.tree.add_command.call_count == 4
+        assert stockpile_cog.bot.tree.add_command.call_count == 5
 
 
 class TestRegisterCommandNameCollision:

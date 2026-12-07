@@ -151,6 +151,36 @@ async def send_delete_notification(
     )
 
 
+async def send_clear_notification(
+    *,
+    guild: discord.Guild,
+    config: dict[str, Any],
+    count: int,
+    cleared_by: discord.Member,
+) -> None:
+    """Send notification embed when every stockpile of the guild is deleted.
+
+    Args:
+        guild (discord.Guild): Discord guild
+        config (dict[str, Any]): Cog configuration
+        count (int): Number of stockpiles deleted
+        cleared_by (discord.Member): User who deleted them
+    """
+    extra_data = {
+        "count": count,
+        "cleared_by": cleared_by.display_name,
+        "cleared_by_mention": cleared_by.mention,
+    }
+    await _send_notification(
+        guild=guild,
+        config=config,
+        template_key=ConfigKey.CLEAR_NOTIFICATION_TEXT,
+        member=cleared_by,
+        extra_data=extra_data,
+        label="clear",
+    )
+
+
 async def send_edit_notification(
     *,
     guild: discord.Guild,

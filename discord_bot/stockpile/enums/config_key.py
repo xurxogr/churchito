@@ -13,6 +13,7 @@ class ConfigKey:
     SHOW_COMMAND_NAME = "show_command_name"
     DELETE_COMMAND_NAME = "delete_command_name"
     EDIT_COMMAND_NAME = "edit_command_name"
+    CLEAR_COMMAND_NAME = "clear_command_name"
 
     # Channels
     COMMAND_CHANNEL = "command_channel"
@@ -21,6 +22,7 @@ class ConfigKey:
     ADD_ROLES = "add_roles"
     DELETE_ROLES = "delete_roles"
     EDIT_ROLES = "edit_roles"
+    CLEAR_ROLES = "clear_roles"
     ALLOWED_VIEW_ROLES = "allowed_view_roles"
 
     # Messages
@@ -33,6 +35,12 @@ class ConfigKey:
     SHOW_EMPTY_EMBED = "show_empty_embed"
     DELETE_SUCCESS_TEXT = "delete_success_text"
     EDIT_SUCCESS_TEXT = "edit_success_text"
+    CLEAR_CONFIRM_TEXT = "clear_confirm_text"
+    CLEAR_CONFIRM_BUTTON_TEXT = "clear_confirm_button_text"
+    CLEAR_CANCEL_BUTTON_TEXT = "clear_cancel_button_text"
+    CLEAR_SUCCESS_TEXT = "clear_success_text"
+    CLEAR_CANCELLED_TEXT = "clear_cancelled_text"
+    CLEAR_EMPTY_TEXT = "clear_empty_text"
     NO_PERMISSION_TEXT = "no_permission_text"
     NOT_FOUND_TEXT = "not_found_text"
     INVALID_CODE_TEXT = "invalid_code_text"
@@ -47,6 +55,7 @@ class ConfigKey:
     ADD_NOTIFICATION_TEXT = "add_notification_text"
     DELETE_NOTIFICATION_TEXT = "delete_notification_text"
     EDIT_NOTIFICATION_TEXT = "edit_notification_text"
+    CLEAR_NOTIFICATION_TEXT = "clear_notification_text"
 
     # Pinned Message
     PINNED_HEADER_TEXT = "pinned_header_text"

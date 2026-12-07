@@ -23,6 +23,7 @@ from discord_bot.stockpile.config import COG_NAME, STOCKPILE_CONFIG_SCHEMA
 from discord_bot.stockpile.enums import ConfigKey
 from discord_bot.stockpile.handlers import (
     handle_stockpile_add,
+    handle_stockpile_clear,
     handle_stockpile_delete,
     handle_stockpile_edit,
     handle_stockpile_show,
@@ -42,6 +43,7 @@ STOCKPILE_COMMANDS: dict[str, tuple[str, str, str]] = {
     "show": (ConfigKey.SHOW_COMMAND_NAME, "stockpile_show", "Show stockpiles"),
     "delete": (ConfigKey.DELETE_COMMAND_NAME, "stockpile_delete", "Delete a stockpile"),
     "edit": (ConfigKey.EDIT_COMMAND_NAME, "stockpile_edit", "Edit a stockpile's code"),
+    "clear": (ConfigKey.CLEAR_COMMAND_NAME, "stockpile_clear", "Delete every stockpile"),
 }
 
 
@@ -54,6 +56,7 @@ class StockpileCog(GuildCommandCog):
             ConfigKey.SHOW_COMMAND_NAME,
             ConfigKey.DELETE_COMMAND_NAME,
             ConfigKey.EDIT_COMMAND_NAME,
+            ConfigKey.CLEAR_COMMAND_NAME,
             ConfigKey.COMMAND_CHANNEL,
         }
     )
@@ -150,6 +153,7 @@ class StockpileCog(GuildCommandCog):
             "show": self._create_show_command,
             "delete": self._create_delete_command,
             "edit": self._create_edit_command,
+            "clear": self._create_clear_command,
         }
         cmd = factories[key](name, description)
 
@@ -321,6 +325,25 @@ class StockpileCog(GuildCommandCog):
             )
 
         return stockpile_edit_cmd
+
+    def _create_clear_command(
+        self, name: str, description: str
+    ) -> app_commands.Command[Any, Any, Any]:
+        """Create the stockpile_clear command.
+
+        Args:
+            name (str): Command name
+            description (str): Command description
+
+        Returns:
+            app_commands.Command: The command
+        """
+
+        @app_commands.command(name=name, description=description)
+        async def stockpile_clear_cmd(interaction: discord.Interaction) -> None:
+            await self._handle_stockpile_clear(interaction)
+
+        return stockpile_clear_cmd
 
     # ===== LIFECYCLE =====
 
@@ -676,6 +699,14 @@ class StockpileCog(GuildCommandCog):
             hex=hex,
             city=city,
         )
+
+    async def _handle_stockpile_clear(self, interaction: discord.Interaction) -> None:
+        """Handle stockpile clear command.
+
+        Args:
+            interaction (discord.Interaction): Discord interaction
+        """
+        await handle_stockpile_clear(cog=self, interaction=interaction)
 
 
 async def setup(bot: DiscordBot) -> None:
